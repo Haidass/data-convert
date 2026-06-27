@@ -48,7 +48,7 @@ CONTAINER="verl"
 
 # 采样
 SAMPLE_COUNT=1000
-SAMPLE_OUTPUT="/tmp/sample_result.json"
+SAMPLE_OUTPUT="/mnt/models/DATA_BIN/CPM/sample_result.json"
 
 # ==================== 环境初始化 ====================
 export HOME=/mnt/models
@@ -113,8 +113,8 @@ do_sampling() {
         ${DOCKER_ENV}
         export SAMPLE_COUNT=${SAMPLE_COUNT}
         export SAMPLE_OUTPUT=${SAMPLE_OUTPUT}
-        python3 /tmp/sample_and_report.py 2>&1 | grep -v 'Warning\|warn\|deprecated\|Deprecat\|import\|Using\|pkg_res\|replaced\|transfer\|script\|backend\|torch\.\|*****'
-    "
+        python3 /tmp/sample_and_report.py 2>&1
+    " 2>&1 | grep -E "^=|^  |^Sampler|^SAMPLE|^CCI|^fine|^混合|^目标|^节点"
 
     # 读取结果
     if [ ! -f "${SAMPLE_OUTPUT}" ]; then
@@ -160,7 +160,10 @@ for name, ds in p['datasets'].items():
         print(f\"    子目录分配: {ds['subdir_distribution']}\")
 " 2>/dev/null
 
-    # 确认
+    # 确认 (sample-only模式跳过)
+    if [ "${SKIP_CONFIRM:-false}" = true ]; then
+        return 0
+    fi
     echo ""
     read -p "确认以上方案并开始转换? [y/N]: " CONFIRM
     if [ "$CONFIRM" != "y" ] && [ "$CONFIRM" != "Y" ]; then
@@ -181,90 +184,18 @@ prepare_shards() {
     mkdir -p "${FW_OUTPUT}" "${CCI_OUTPUT}" "${CACHE_DIR}/shard_links" "${LOG_BASE}"
 
     # 在容器内生成shard目录（软链接）
+    docker cp "${DATA_CONVERT_DIR}/scripts/prep_shards.py" "${CONTAINER}:/tmp/prep_shards.py"
     docker exec -w "${MINDSPEED_DIR}" "${CONTAINER}" bash -c "
         ${DOCKER_ENV}
-        python3 << 'PYEOF'
-import json, os, glob
-
-with open('${SAMPLE_OUTPUT}') as f:
-    plan = json.load(f)['mix_plan']
-
-cache_base = '${CACHE_DIR}/shard_links'
-
-# fineweb-edu shards
-fw_files = plan['datasets']['fineweb-edu']['files']
-for shard_name, shard_info in plan['shard_plan']['fineweb-edu'].items():
-    shard_dir = os.path.join(cache_base, 'fineweb-edu', shard_name)
-    os.makedirs(shard_dir, exist_ok=True)
-    # 清理旧链接
-    for old in glob.glob(os.path.join(shard_dir, '*')):
-        os.remove(old)
-    for fpath in shard_info['files']:
-        os.symlink(fpath, os.path.join(shard_dir, os.path.basename(fpath)))
-    n = len(glob.glob(os.path.join(shard_dir, '*')))
-    print(f'  fineweb-edu/{shard_name}: {n} files -> {shard_info[\"node\"]}')
-
-# CCI4 shards
-cci_files = plan['datasets']['cci4_zh_cc']['files']
-for shard_name, shard_info in plan['shard_plan']['cci4_zh_cc'].items():
-    shard_dir = os.path.join(cache_base, 'cci4-zh-cc', shard_name)
-    os.makedirs(shard_dir, exist_ok=True)
-    for old in glob.glob(os.path.join(shard_dir, '*')):
-        os.remove(old)
-    for fpath in shard_info['files']:
-        os.symlink(fpath, os.path.join(shard_dir, os.path.basename(fpath)))
-    n = len(glob.glob(os.path.join(shard_dir, '*')))
-    print(f'  cci4-zh-cc/{shard_name}: {n} files -> {shard_info[\"node\"]}')
-
-print('SHARD_PREP_DONE')
-PYEOF
-    " 2>&1 | grep -E "files|DONE"
+        python3 /tmp/prep_shards.py '${SAMPLE_OUTPUT}' '${CACHE_DIR}'
+    " 2>&1
 
     # 写入mix_config到输出目录
-    docker exec "${CONTAINER}" python3 -c "
-import json
-with open('${SAMPLE_OUTPUT}') as f:
-    plan = json.load(f)['mix_plan']
-
-# 写各数据集的mix_config
-for name, ds in plan['datasets'].items():
-    config = {
-        'dataset': name,
-        'ratio': ds['ratio'],
-        'target_tokens_B': ds['target_tokens_B'],
-        'est_tokens_B': ds['est_tokens_B'],
-        'file_count': ds['file_count'],
-        'source': ds['source'],
-        'output_dir': ds['output_dir'],
-        'tokenizer': '${TOKENIZER_PATH}',
-        'n_subs': ${N_SUBS},
-        'workers': ${WORKERS},
-        'nodes': plan['nodes'],
-        'shard_plan': plan['shard_plan'].get(name, {}),
-        'created_at': __import__('datetime').datetime.now().isoformat(),
-    }
-    out_file = os.path.join(ds['output_dir'], 'mix_config.json')
-    os.makedirs(ds['output_dir'], exist_ok=True)
-    with open(out_file, 'w') as f:
-        json.dump(config, f, indent=2, ensure_ascii=False)
-    print(f'  写入: {out_file}')
-
-# 写总manifest
-manifest = {
-    'name': 'fineweb-edu + CCI4_zh_cc 混合预训练数据',
-    'target_total_tokens_B': plan['target_total_tokens_B'],
-    'mix_ratio': '50:50',
-    'datasets': {name: {'ratio': ds['ratio'], 'tokens_B': ds['target_tokens_B'],
-                         'output_dir': ds['output_dir']}
-                  for name, ds in plan['datasets'].items()},
-    'nodes': plan['nodes'],
-    'tokenizer': '${TOKENIZER_PATH}',
-}
-manifest_file = '${OUTPUT_BASE}/mix_manifest.json'
-with open(manifest_file, 'w') as f:
-    json.dump(manifest, f, indent=2, ensure_ascii=False)
-print(f'  写入: {manifest_file}')
-" 2>/dev/null
+    docker cp "${DATA_CONVERT_DIR}/scripts/gen_config.py" "${CONTAINER}:/tmp/gen_config.py"
+    docker exec -w "${MINDSPEED_DIR}" "${CONTAINER}" bash -c "
+        ${DOCKER_ENV}
+        python3 /tmp/gen_config.py '${SAMPLE_OUTPUT}' '${OUTPUT_BASE}' '${TOKENIZER_PATH}' '${N_SUBS}' '${WORKERS}'
+    " 2>&1 | grep "写入"
 
     log "Shard目录和配置文件准备完成"
 }
@@ -345,100 +276,11 @@ launch_conversion() {
     }
 
     # Node 1 (远程) 的转换命令
-    local node1_script="
-        export HOME=/mnt/models
-        export HF_HOME=/mnt/models/huggingface_cache
-        export HF_DATASETS_CACHE=/mnt/models/huggingface_cache
-        export XDG_CACHE_HOME=/mnt/models/.cache
-        export TORCH_DEVICE_BACKEND_AUTOLOAD=0
-        CACHE_DIR='${CACHE_DIR}'
-        LOG_BASE='${LOG_BASE}'
-        mkdir -p \$CACHE_DIR \$LOG_BASE
 
-        # fineweb-edu shard_001
-        if [ ! -f '${FW_OUTPUT}/shard_001_text_document.bin' ] || [ ! -s '${FW_OUTPUT}/shard_001_text_document.bin' ]; then
-            echo '[Node1] fineweb-edu/shard_001 开始...'
-            T0=\$(date +%s)
-            docker exec -w '${MINDSPEED_DIR}' '${CONTAINER}' bash -c \"
-                source /usr/local/Ascend/cann/ascend-toolkit/set_env.sh
-                export LD_LIBRARY_PATH=/usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/driver/lib64:\\\$LD_LIBRARY_PATH
-                source /root/miniconda3/etc/profile.d/conda.sh
-                conda activate ms
-                export TORCH_DEVICE_BACKEND_AUTOLOAD=0
-                export HOME=/mnt/models
-                export HF_HOME=/mnt/models/huggingface_cache
-                export HF_DATASETS_CACHE=/mnt/models/huggingface_cache
-                export XDG_CACHE_HOME=/mnt/models/.cache
-                export TMPDIR=\$CACHE_DIR
-                python3 ./preprocess_data.py \
-                    --input '\$CACHE_DIR/shard_links/fineweb-edu/shard_001' \
-                    --tokenizer-name-or-path '${TOKENIZER_PATH}' \
-                    --tokenizer-type PretrainedFromHF \
-                    --handler-name GeneralPretrainHandler \
-                    --output-prefix '${FW_OUTPUT}/shard_001' \
-                    --json-keys text \
-                    --cache-dir '\$CACHE_DIR' \
-                    --append-eod \
-                    --workers ${WORKERS} \
-                    --n-subs ${N_SUBS} \
-                    --log-interval ${LOG_INTERVAL} \
-                    2>&1 | tail -5
-            \" >> \$LOG_BASE/node1_fineweb_shard001.log 2>&1
-            echo \"[Node1] fineweb-edu/shard_001 完成 (\$(date +%s)-\$T0 秒)\"
-        else
-            echo '[Node1] fineweb-edu/shard_001 已存在，跳过'
-        fi
-
-        # 清理缓存
-        rm -rf \$CACHE_DIR/*.arrow \$CACHE_DIR/*.lock 2>/dev/null
-        find \$HF_HOME/datasets -name '*.arrow' -delete 2>/dev/null
-        find \$HF_HOME/datasets -name '*.lock' -delete 2>/dev/null
-
-        # CCI4 shard_001
-        if [ ! -f '${CCI_OUTPUT}/shard_001_text_document.bin' ] || [ ! -s '${CCI_OUTPUT}/shard_001_text_document.bin' ]; then
-            echo '[Node1] cci4-zh-cc/shard_001 开始...'
-            T0=\$(date +%s)
-            docker exec -w '${MINDSPEED_DIR}' '${CONTAINER}' bash -c \"
-                source /usr/local/Ascend/cann/ascend-toolkit/set_env.sh
-                export LD_LIBRARY_PATH=/usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/driver/lib64:\\\$LD_LIBRARY_PATH
-                source /root/miniconda3/etc/profile.d/conda.sh
-                conda activate ms
-                export TORCH_DEVICE_BACKEND_AUTOLOAD=0
-                export HOME=/mnt/models
-                export HF_HOME=/mnt/models/huggingface_cache
-                export HF_DATASETS_CACHE=/mnt/models/huggingface_cache
-                export XDG_CACHE_HOME=/mnt/models/.cache
-                export TMPDIR=\$CACHE_DIR
-                python3 ./preprocess_data.py \
-                    --input '\$CACHE_DIR/shard_links/cci4-zh-cc/shard_001' \
-                    --tokenizer-name-or-path '${TOKENIZER_PATH}' \
-                    --tokenizer-type PretrainedFromHF \
-                    --handler-name GeneralPretrainHandler \
-                    --output-prefix '${CCI_OUTPUT}/shard_001' \
-                    --json-keys text \
-                    --cache-dir '\$CACHE_DIR' \
-                    --append-eod \
-                    --workers ${WORKERS} \
-                    --n-subs ${N_SUBS} \
-                    --log-interval ${LOG_INTERVAL} \
-                    2>&1 | tail -5
-            \" >> \$LOG_BASE/node1_cci4_shard001.log 2>&1
-            echo \"[Node1] cci4-zh-cc/shard_001 完成 (\$(date +%s)-\$T0 秒)\"
-        else
-            echo '[Node1] cci4-zh-cc/shard_001 已存在，跳过'
-        fi
-
-        # 清理
-        rm -rf \$CACHE_DIR/*.arrow \$CACHE_DIR/*.lock 2>/dev/null
-        find \$HF_HOME/datasets -name '*.arrow' -delete 2>/dev/null
-        find \$HF_HOME/datasets -name '*.lock' -delete 2>/dev/null
-
-        echo 'NODE1_DONE \$(date +%s)'
-    "
-
-    # 启动Node1在后台
+    # 启动Node1在后台 (使用独立脚本，避免引号问题)
     log "启动Node1 (${NODE1}) 后台转换..."
-    ssh -o StrictHostKeyChecking=no "${NODE1_USER}@${NODE1}" "${node1_script}" \
+    ssh -o StrictHostKeyChecking=no "${NODE1_USER}@${NODE1}" \
+        "bash /mnt/models/CODE/data-convert/scripts/run_node1.sh" \
         >> "${LOG_BASE}/node1_overall.log" 2>&1 &
     NODE1_PID=$!
     log "Node1 PID: ${NODE1_PID}"
@@ -526,29 +368,11 @@ verify_and_summarize() {
     log "=========================================="
 
     # 更新manifest
-    docker exec "${CONTAINER}" python3 -c "
-import json, os, glob
-manifest_file = '${OUTPUT_BASE}/mix_manifest.json'
-with open(manifest_file) as f:
-    m = json.load(f)
-
-for ds_name, ds_dir in [('fineweb-edu', 'fineweb-edu-10BT'), ('cci4_zh_cc', 'cci4-zh-cc-10BT')]:
-    path = os.path.join('${OUTPUT_BASE}', ds_dir)
-    bins = sorted(glob.glob(os.path.join(path, 'shard_*_text_document.bin')))
-    total_bytes = sum(os.path.getsize(b) for b in bins)
-    total_tokens = total_bytes // 4
-    m['datasets'][ds_name]['actual_tokens_B'] = round(total_tokens / 1e9, 2)
-    m['datasets'][ds_name]['actual_size_GB'] = round(total_bytes / (1024**3), 1)
-    m['datasets'][ds_name]['shard_count'] = len(bins)
-
-m['actual_total_tokens_B'] = round(sum(d.get('actual_tokens_B',0) for d in m['datasets'].values()), 2)
-m['actual_total_size_GB'] = round(sum(d.get('actual_size_GB',0) for d in m['datasets'].values()), 1)
-
-with open(manifest_file, 'w') as f:
-    json.dump(m, f, indent=2, ensure_ascii=False)
-print(f'Manifest updated: {manifest_file}')
-print(f'Actual total: {m[\"actual_total_tokens_B\"]}B tokens, {m[\"actual_total_size_GB\"]}GB')
-" 2>/dev/null
+    docker cp "${DATA_CONVERT_DIR}/scripts/update_manifest.py" "${CONTAINER}:/tmp/update_manifest.py"
+    docker exec -w "${MINDSPEED_DIR}" "${CONTAINER}" bash -c "
+        ${DOCKER_ENV}
+        python3 /tmp/update_manifest.py
+    " 2>/dev/null
 
     log "Manifest已更新: ${OUTPUT_BASE}/mix_manifest.json"
 }
@@ -577,7 +401,7 @@ main() {
     mkdir -p "${FW_OUTPUT}" "${CCI_OUTPUT}" "${LOG_BASE}" "${CACHE_DIR}"
 
     if [ "${sample_only}" = true ]; then
-        do_sampling
+        SKIP_CONFIRM=true do_sampling
         exit 0
     fi
 
