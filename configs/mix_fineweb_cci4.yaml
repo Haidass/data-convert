@@ -1,0 +1,72 @@
+# fineweb-edu + CCI4_zh_cc 混合预训练数据转换配置
+# 用法: python run.py configs/mix_fineweb_cci4.yaml
+
+# ==================== 数据集定义 ====================
+datasets:
+  fineweb-edu:
+    input: "/mnt/models/DATA_INIT/fineweb-edu/sample/10BT"
+    format: parquet          # parquet / jsonl / json
+    text_field: text         # 文本字段名
+    handler: GeneralPretrainHandler
+    # subdirs: []            # 留空=扫描整个目录
+
+  cci4-zh-cc:
+    input: "/mnt/models/DATA_INIT/CCI4_zh_cc"
+    format: jsonl
+    text_field: text
+    handler: GeneralPretrainHandler
+    subdirs:                  # 只扫描这些子目录
+      - zh_cc-high-loss0
+      - zh_cc-high-loss1
+      - zh_cc-high-loss2
+
+# ==================== 混合方案 ====================
+mix:
+  target_tokens: 20_000_000_000     # 总目标 20B tokens
+  bin_target_tokens: 5_000_000_000  # 每个bin约5B tokens (~20GB)
+  ratio:                            # 各数据集占比
+    fineweb-edu: 0.50
+    cci4-zh-cc: 0.50
+
+# ==================== 输出 ====================
+output:
+  base_dir: "/mnt/models/DATA_BIN/CPM"
+  # 各数据集的子目录名（自动在base_dir下创建）
+  subdir:
+    fineweb-edu: "fineweb-edu-10BT"
+    cci4-zh-cc: "cci4-zh-cc-10BT"
+
+# ==================== 采样预览 ====================
+sampling:
+  count: 1000                # 每个数据集采样条数
+  output_dir: "/mnt/data1/samples"
+  wait_confirm: true         # 采样后等待用户确认再转换
+
+# ==================== 运行环境 ====================
+runtime:
+  docker: verl                                    # Docker容器名
+  mindspeed_dir: "/mnt/models/CODE/MindSpeed-LLM-v2.3.0"
+  tokenizer: "/mnt/models/MODELS/MiniCPM"
+  cache_dir: "/mnt/data1/tmp-convert"             # 各节点本地缓存
+  log_dir: "/mnt/data1/logs/convert"              # 日志目录
+  append_eod: true
+
+# ==================== 并行参数 ====================
+parallel:
+  n_subs: auto              # auto=按CPU核数自动计算, 或指定数字
+  workers: 1
+  shards_per_node: 1        # 每节点同时处理的shard数
+
+# ==================== 节点 ====================
+nodes:
+  - host: "110.129.0.16"
+    user: root
+    alias: "gpu-server-02"
+  - host: "110.129.0.7"
+    user: root
+    alias: "gpu-server-06"
+
+# ==================== 监控 ====================
+monitor:
+  enabled: true
+  refresh_interval: 3       # 看板刷新间隔(秒)
