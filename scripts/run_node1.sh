@@ -77,10 +77,10 @@ else
 fi
 
 # 清理缓存
-rm -rf "$CACHE_DIR"/*.arrow "$CACHE_DIR"/*.lock 2>/dev/null
-find "$HF_HOME/datasets" -name "*.arrow" -delete 2>/dev/null
-find "$HF_HOME/datasets" -name "*.lock" -delete 2>/dev/null
-echo "[Node1] 缓存已清理"
+rm -rf "$CACHE_DIR"/*.arrow "$CACHE_DIR"/*.lock 2>/dev/null || true
+find "$HF_HOME/datasets" -name "*.arrow" -delete 2>/dev/null || true
+find "$HF_HOME/datasets" -name "*.lock" -delete 2>/dev/null || true
+echo "[Node1] fineweb-edu缓存已清理"
 
 # Step 3: CCI4 shard_001
 CCI_BIN="${CCI_OUTPUT}/shard_001_text_document.bin"
@@ -118,8 +118,8 @@ else
 fi
 
 # 清理
-rm -rf "$CACHE_DIR"/*.arrow "$CACHE_DIR"/*.lock 2>/dev/null
-find "$HF_HOME/datasets" -name "*.arrow" -delete 2>/dev/null
-find "$HF_HOME/datasets" -name "*.lock" -delete 2>/dev/null
+rm -rf "$CACHE_DIR"/*.arrow "$CACHE_DIR"/*.lock 2>/dev/null || true
+find "$HF_HOME/datasets" -name "*.arrow" -delete 2>/dev/null || true
+find "$HF_HOME/datasets" -name "*.lock" -delete 2>/dev/null || true
 
 echo "NODE1_DONE $(date +%s)"

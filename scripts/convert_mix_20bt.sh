@@ -237,10 +237,10 @@ launch_conversion() {
         fi
 
         # 清理缓存
-        rm -rf "${CACHE_DIR}"/*.arrow "${CACHE_DIR}"/*.lock 2>/dev/null
-        find "${HF_HOME}/datasets" -name "*.arrow" -delete 2>/dev/null
-        find "${HF_HOME}/datasets" -name "*.lock" -delete 2>/dev/null
-        log "[Node0] 缓存已清理"
+        rm -rf "${CACHE_DIR}"/*.arrow "${CACHE_DIR}"/*.lock 2>/dev/null || true
+        find "${HF_HOME}/datasets" -name "*.arrow" -delete 2>/dev/null || true
+        find "${HF_HOME}/datasets" -name "*.lock" -delete 2>/dev/null || true
+        log "[Node0] fineweb-edu缓存已清理"
 
         # CCI4 shard_000
         if [ ! -f "${CCI_OUTPUT}/shard_000_text_document.bin" ] || [ ! -s "${CCI_OUTPUT}/shard_000_text_document.bin" ]; then
@@ -268,9 +268,9 @@ launch_conversion() {
         fi
 
         # 清理缓存
-        rm -rf "${CACHE_DIR}"/*.arrow "${CACHE_DIR}"/*.lock 2>/dev/null
-        find "${HF_HOME}/datasets" -name "*.arrow" -delete 2>/dev/null
-        find "${HF_HOME}/datasets" -name "*.lock" -delete 2>/dev/null
+        rm -rf "${CACHE_DIR}"/*.arrow "${CACHE_DIR}"/*.lock 2>/dev/null || true
+        find "${HF_HOME}/datasets" -name "*.arrow" -delete 2>/dev/null || true
+        find "${HF_HOME}/datasets" -name "*.lock" -delete 2>/dev/null || true
 
         echo "NODE0_DONE $(date +%s)"
     }
