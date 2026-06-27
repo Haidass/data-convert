@@ -1,0 +1,50 @@
+# StarCoderData 数据集转换Profile
+# 对应旧脚本: data_convert_qwen3_pretrain_minicpm-starcoderdata.sh
+# 特殊：StarCoderData按语言分目录，每个语言输出独立的bin文件
+
+profile:
+  name: "minicpm-starcoderdata"
+  description: "StarCoderData代码数据集转MiniCPM tokenizer的bin格式（按语言分目录）"
+  
+  input:
+    dataset: "starcoderdata"
+    # path: "/mnt/nfs_03_data/starcoderdata"
+    # format: "parquet"
+    # text_field: "content"        # StarCoderData用content字段而非text
+    # handler: "GeneralPretrainHandler"
+    # parquet_to_bin_ratio: 3.34   # 代码数据：0.47GB parquet -> 1.56GB bin
+    # subdir_mode: "per_subdir"    # 每个语言目录独立处理
+    # subdirs: ["python", "java", "javascript", "c", "cpp", "go", "ruby", "php"]
+    
+  output:
+    dir: "/mnt/models/DATA_BIN/CPM/starcoderdata"
+    prefix: "shard"
+    
+  tokenizer:
+    path: "/mnt/models/MiniCPM"
+    type: "PretrainedFromHF"
+    append_eod: true
+    
+  bin_size:
+    target_tokens: 10_000_000_000  # 10B tokens per bin
+    # parquet_to_bin_ratio: 3.34   # 代码数据的压缩比
+    
+  cache:
+    dir: "/mnt/data1"
+    auto_clean: true
+    min_free_gb: 50
+    
+  parallel:
+    shards: auto
+    n_subs: auto
+    workers: 1
+    
+  sampling:
+    enabled: true
+    count: 1000
+    output: "/mnt/data1/samples/starcoderdata/"
+    wait_confirm: true
+    
+  log:
+    dir: "/mnt/data1/logs/starcoderdata/"
+    dashboard: true
