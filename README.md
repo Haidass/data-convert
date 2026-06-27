@@ -1,110 +1,190 @@
-# Data-Convert 数据转换系统
+# data-convert
 
-将parquet/jsonl等原始数据转换为Megatron-LM bin/idx格式的工具，支持单机/多机、数据集混合、采样预览、实时监控。
+把 parquet/jsonl 原始数据转成 Megatron bin/idx 格式。支持单机/多机、数据集混合、采样预览、实时监控。
 
 ## 快速开始
 
-### 单机转换
-
 ```bash
-# 交互式（采样 -> 确认 -> 转换）
-python scripts/convert.py --profile config/profiles/minicpm-dclm-edu.yaml --dashboard
-
-# 非交互式
-python scripts/convert.py \
-  --profile config/profiles/minicpm-dclm-edu.yaml \
-  --input /mnt/models/DATA_INIT/dclm-edu/ \
-  --output /mnt/models/DATA_BIN/CPM/dclm-edu/ \
-  --tokenizer /mnt/models/MiniCPM \
-  --bin-target-tokens 10000000000 \
-  --cache-dir /mnt/data1 \
-  --no-confirm \
-  --dashboard
+cd /mnt/models/CODE/data-convert
+python run.py configs/mix_fineweb_cci4.yaml
 ```
 
-### 仅采样预览（不转换）
+就这一行。框架会自动：采样 -> 等你确认 -> 分shard -> 在两节点Docker容器里并行转换 -> 生成清单。
+
+其他模式：
 
 ```bash
-python scripts/convert.py \
-  --profile config/profiles/minicpm-dclm-edu.yaml \
-  --sample-only
+python run.py configs/mix_fineweb_cci4.yaml --sample-only   # 只采样看报告
+python run.py configs/mix_fineweb_cci4.yaml --skip-sample   # 跳过采样直接转
+python run.py configs/mix_fineweb_cci4.yaml --resume         # 增量续转（跳过已完成）
 ```
 
-### 混合数据集
+实时监控（另开终端）：
 
 ```bash
-python scripts/convert.py --mix minicpm-pretrain-v1 --no-confirm --dashboard
+python tools/monitor.py
 ```
 
-### 多机转换
+## 写一个新的转换任务
+
+复制一个配置文件改路径就行：
 
 ```bash
-# 编辑节点配置
-vim config/nodes.yaml
-
-# 一键启动（主节点执行）
-bash scripts/launch_multi_node.sh \
-  --profile config/profiles/minicpm-dclm-edu.yaml \
-  --nodes config/nodes.yaml \
-  --dashboard
+cp configs/single_fineweb_edu.yaml configs/my_task.yaml
+vim configs/my_task.yaml   # 改数据集路径、目标tokens、节点
+python run.py configs/my_task.yaml
 ```
 
-## 核心功能
+## 配置文件说明
 
-| 功能 | 说明 |
-|------|------|
-| Token精确分shard | 按目标token数（如10B/shard）切分，而非按GB估算 |
-| 采样预览 | 转换前抽取1000条，tokenize统计，等待用户确认 |
-| 数据集混合 | 多数据集按比例混合，支持目标token总量 |
-| 自动参数调优 | 根据CPU/内存动态计算n-subs、parallel_shards |
-| 缓存动态清理 | 每批shard完成后自动清理临时文件 |
-| 磁盘空间预检 | 转换前预估缓存和输出空间需求 |
-| 多机容错 | 节点失败自动重分配shard，不整体崩溃 |
-| 实时看板 | 进度、CPU、内存、磁盘、缓存、节点状态实时展示 |
+配置文件是纯参数，没有任何逻辑代码。完整字段如下：
+
+```yaml
+# ---- 数据集 ----
+datasets:
+  数据集名称:
+    input: "/path/to/data"        # 数据目录
+    format: parquet               # parquet / jsonl / json
+    text_field: text              # 文本字段名（parquet看schema，jsonl看第一行）
+    handler: GeneralPretrainHandler
+    subdirs: [sub1, sub2]        # 可选，只扫描这些子目录
+
+# ---- 混合方案 ----
+mix:
+  target_tokens: 20_000_000_000       # 总目标tokens
+  bin_target_tokens: 5_000_000_000    # 每个bin约5B tokens（约20GB）
+  ratio:                              # 各数据集占比，加起来=1.0
+    数据集A: 0.5
+    数据集B: 0.5
+
+# ---- 输出 ----
+output:
+  base_dir: "/mnt/models/DATA_BIN/CPM"
+  subdir:                             # 各数据集在base_dir下的子目录名
+    数据集A: "datasetA-bin"
+    数据集B: "datasetB-bin"
+
+# ---- 采样预览 ----
+sampling:
+  count: 1000                   # 每个数据集采样条数
+  wait_confirm: true            # 采样后等待用户输入y才继续
+
+# ---- 运行环境（固定，一般不用改）----
+runtime:
+  docker: verl                  # Docker容器名
+  mindspeed_dir: "/mnt/models/CODE/MindSpeed-LLM-v2.3.0"
+  tokenizer: "/mnt/models/MODELS/MiniCPM"
+  cache_dir: "/mnt/data1/tmp-convert"   # 各节点本地缓存（SSD）
+  log_dir: "/mnt/data1/logs/convert"
+  append_eod: true
+
+# ---- 并行参数 ----
+parallel:
+  n_subs: auto                  # auto=按CPU核数自动算，或写数字如128
+  workers: 1                    # 固定1，由n_subs负责并行
+  shards_per_node: 1            # 每节点同时处理的shard数
+
+# ---- 节点 ----
+nodes:
+  - host: "110.129.0.16"
+    user: root
+    alias: "gpu-server-02"
+  - host: "110.129.0.7"
+    user: root
+    alias: "gpu-server-06"
+
+# ---- 监控 ----
+monitor:
+  enabled: true
+  refresh_interval: 3
+```
+
+## 已有的配置模板
+
+| 配置文件 | 说明 |
+|---------|------|
+| `configs/mix_fineweb_cci4.yaml` | fineweb-edu(10B) + CCI4_zh_cc(10B) 混合，双节点，已验证 |
+| `configs/single_fineweb_edu.yaml` | 单数据集10B，单节点 |
+| `configs/single_starcoderdata.yaml` | 代码数据，按语言子目录，content字段 |
 
 ## 仓库结构
 
 ```
 data-convert/
-├── config/              # 配置文件
-│   ├── datasets.yaml    # 数据集注册表（路径、schema、混合比例）
-│   ├── nodes.yaml       # 多机节点配置
-│   └── profiles/        # 每个数据集的转换profile
-├── src/
-│   ├── core/            # 核心逻辑（扫描、采样、转换、混合、合并）
-│   ├── monitor/         # 监控（系统资源、看板、节点健康）
-│   ├── orchestrator/    # 编排（单机、多机SSH）
-│   └── utils/           # 工具（参数调优、缓存管理、磁盘检查）
-├── scripts/             # 入口脚本
-│   ├── convert.py       # 主入口
-│   └── launch_multi_node.sh
-├── dataset_scripts/     # 各数据集独立脚本（版本管理）
-└── tests/
+├── run.py                     # 主入口（所有逻辑都在这里）
+├── configs/                   # 配置文件（你写的yaml放这里）
+│   ├── mix_fineweb_cci4.yaml
+│   ├── single_fineweb_edu.yaml
+│   └── single_starcoderdata.yaml
+├── tools/                     # 独立工具
+│   ├── monitor.py             # 实时监控看板
+│   └── quick_stats.py         # 数据集快速统计
+├── FEASIBILITY_AND_PLAN.md    # 可行性分析（参考）
+└── README.md                  # 本文件
 ```
 
-## 新增数据集
+## 输出文件
 
-1. 在 `config/datasets.yaml` 中注册数据集
-2. 创建 `config/profiles/<dataset-name>.yaml`
-3. 运行 `python scripts/convert.py --profile config/profiles/<dataset-name>.yaml`
+转换完成后输出目录结构：
 
-## 依赖
+```
+output/base_dir/
+├── datasetA-bin/
+│   ├── shard_000_text_document.bin    # bin数据（int32，4字节/token）
+│   ├── shard_000_text_document.idx    # 索引
+│   ├── shard_001_text_document.bin
+│   ├── shard_001_text_document.idx
+│   └── mix_config.json               # 该数据集的配置和配比记录
+├── datasetB-bin/
+│   ├── shard_000_text_document.bin
+│   ├── ...
+│   └── mix_config.json
+├── mix_manifest.json                  # 总清单（实际token数、大小、配比）
+└── sample_result.json                 # 采样分析结果
+```
 
-- Python 3.8+
-- pyarrow (parquet元数据读取)
-- transformers (tokenizer加载)
-- datasets (HuggingFace数据集加载)
-- pyyaml (配置文件)
-- psutil (系统监控，可选)
-- rich (终端看板，可选)
+训练时在 --data-path 中列出所有bin文件路径即可。
 
-核心转换依赖MindSpeed-LLM的preprocess_data.py和megatron的IndexedDataset。
+## 框架自动处理的事
 
-## 与现有脚本的关系
+你不需要关心的（run.py内部处理）：
 
-本系统替代了散落在 `MindSpeed-LLM-v2.3.0/examples/mcore/qwen3/` 下的：
-- `data_convert_qwen3_pretrain_minicpm-*.sh` (12个脚本) -> 统一为profile配置
-- `data_merge_*.py` (7个脚本) -> 统一为merger模块
-- `data_convert_quick.sh` (流式管道) -> 兼容在converter中
+- Docker容器内环境激活（CANN、conda ms、TORCH_DEVICE_BACKEND_AUTOLOAD=0）
+- 采样：流式读取1000条 -> tokenize -> 统计平均tokens/条 -> 估算总量
+- shard分组：按目标tokens切分文件 -> 分配到各节点
+- symlink创建：各节点本地创建，处理跨子目录同名冲突
+- 转换执行：本地用docker exec，远程用SSH+docker exec
+- 增量续转：检查输出bin/idx是否存在，自动跳过
+- 缓存清理：每个shard完成后清理临时文件（|| true防退出码问题）
+- 配置生成：mix_config.json + mix_manifest.json
 
-详见 `FEASIBILITY_AND_PLAN.md` 中的完整分析。
+## 已验证的运行环境
+
+- 硬件：Ascend 910B3 (arm64)，每节点256核CPU
+- Docker镜像：swr.cn-south-1.myhuaweicloud.com/ascendhub/verl_pt27_25rc3:a2-arm
+- 容器内conda环境：ms (Python 3.10, pyarrow 21, datasets 3.6, transformers 4.57, torch 2.7)
+- 转换引擎：MindSpeed-LLM-v2.3.0/preprocess_data.py
+- 已验证数据集：fineweb-edu(parquet)、CCI4_zh_cc(jsonl)
+
+## 独立工具
+
+### 数据集快速统计
+
+不转换，只看数据集有多少文件、多少行、多少tokens：
+
+```bash
+docker cp tools/quick_stats.py verl:/tmp/
+docker exec -w /mnt/models/CODE/MindSpeed-LLM-v2.3.0 verl bash -c \
+  "source /usr/local/Ascend/cann/ascend-toolkit/set_env.sh && \
+   export LD_LIBRARY_PATH=/usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/driver/lib64:\$LD_LIBRARY_PATH && \
+   source /root/miniconda3/etc/profile.d/conda.sh && conda activate ms && \
+   export TORCH_DEVICE_BACKEND_AUTOLOAD=0 && python3 /tmp/quick_stats.py"
+```
+
+### 实时监控看板
+
+转换过程中另开终端运行，显示进度、CPU、磁盘、节点状态：
+
+```bash
+python tools/monitor.py
+```
