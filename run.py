@@ -60,21 +60,22 @@ _DOCKER_ENV = (
     "export XDG_CACHE_HOME=/mnt/models/.cache"
 )
 
-def docker_exec(container, cmd, workdir=None, host="localhost", user="root"):
-    """在Docker容器内执行命令。host=localhost用docker exec，否则SSH+docker exec。"""
+def docker_exec(container, cmd, workdir=None, host="localhost", user="root", stream=False):
+    """在Docker容器内执行命令。host=localhost用docker exec，否则SSH+docker exec。
+    stream=True时实时输出到终端，不缓冲（适合长时间运行的采样等交互式场景）。"""
     full_cmd = f"bash -c '{_DOCKER_ENV} && cd {workdir or '.'} && {cmd}'"
     if host == "localhost":
         return subprocess.run(
             ["docker", "exec", "-w", workdir or "/", container, "bash", "-c",
              f"{_DOCKER_ENV} && {cmd}"],
-            capture_output=True, text=True, timeout=3600
+            capture_output=not stream, text=True, timeout=3600
         )
     else:
         ssh_cmd = f"docker exec -w '{workdir}' {container} bash -c \"{_DOCKER_ENV} && {cmd}\""
         return subprocess.run(
             ["ssh", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no",
              f"{user}@{host}", ssh_cmd],
-            capture_output=True, text=True, timeout=3600
+            capture_output=not stream, text=True, timeout=3600
         )
 
 def ssh_run(host, user, cmd, background=False):
@@ -124,13 +125,13 @@ def run_sampling(cfg):
             f.write(script)
         subprocess.run(["docker", "cp", script_path, f"{rt['docker']}:/tmp/sample.py"])
         
+        print("采样脚本运行中（实时输出）:")
         r = docker_exec(
-            rt["docker"], f"python3 /tmp/sample.py",
-            workdir=rt["mindspeed_dir"]
+            rt["docker"], f"python3 -u /tmp/sample.py",
+            workdir=rt["mindspeed_dir"], stream=True
         )
-        print(r.stdout)
         if r.returncode != 0:
-            print(f"[WARN] 采样失败: {r.stderr[-500:]}")
+            print(f"[WARN] 采样失败 (exit={r.returncode})")
         
         # 读取结果
         result_path = os.path.join(rt["log_dir"], f"sample_{ds_name}.json")
@@ -150,60 +151,86 @@ def run_sampling(cfg):
     return results
 
 def _gen_sample_script(ds_name, ds_cfg, rt, count):
-    """生成采样Python脚本。"""
+    """生成采样Python脚本。用普通字符串+replace避免f-string转义地狱。"""
     subdirs = ds_cfg.get("subdirs", [])
     if subdirs:
-        glob_code = f"subdirs = {subdirs}\n"
+        glob_code = "subdirs = %r\n" % subdirs
         glob_code += "files = []\n"
-        glob_code += f"for sd in subdirs:\n"
-        glob_code += f"    files.extend(sorted(glob.glob(os.path.join('{ds_cfg['input']}', sd, '*.{ds_cfg['format']}'))))\n"
+        glob_code += "for sd in subdirs:\n"
+        glob_code += "    files.extend(sorted(glob.glob(os.path.join(%r, sd, '*.%s'))))\n" % (ds_cfg['input'], ds_cfg['format'])
     else:
-        glob_code = f"files = sorted(glob.glob(os.path.join('{ds_cfg['input']}', '**', '*.{ds_cfg['format']}'), recursive=True))\n"
-    
-    return f'''import json, os, glob, statistics, subprocess
-from datasets import load_dataset
+        glob_code = "files = sorted(glob.glob(os.path.join(%r, '**', '*.%s'), recursive=True))\n" % (ds_cfg['input'], ds_cfg['format'])
+
+    # 用普通字符串模板+占位符替换，彻底避免 {{ }} 转义问题
+    script = '''import json, os, glob, statistics, subprocess, time
+
+def _log(msg):
+    print(f"[sample] {msg}", flush=True)
+
+_log("Step 1/5: Scanning __FORMAT__ files...")
+_t0 = time.time()
+__GLOB_CODE__
+_log(f"  Found {len(files)} files, {sum(os.path.getsize(f) for f in files)/(1024**3):.1f}GB ({time.time()-_t0:.1f}s)")
+
+_log("Step 2/5: Loading tokenizer...")
+_t0 = time.time()
 from transformers import AutoTokenizer
+tok = AutoTokenizer.from_pretrained("__TOKENIZER__", trust_remote_code=True)
+_log(f"  Tokenizer ready ({time.time()-_t0:.1f}s)")
 
-{glob_code}
-print(f"文件数: {{len(files)}}")
-print(f"总大小: {{sum(os.path.getsize(f) for f in files)/(1024**3):.1f}}GB")
-
-tok = AutoTokenizer.from_pretrained("{rt['tokenizer']}", trust_remote_code=True)
-ds = load_dataset("{ds_cfg['format']}", data_files=files[:2], split="train", streaming=True)
+_log("Step 3/5: Streaming __COUNT__ rows for tokenization...")
+_t0 = time.time()
+from datasets import load_dataset
+ds = load_dataset("__FORMAT__", data_files=files[:2], split="train", streaming=True)
 
 samples = []
 token_counts = []
 for i, item in enumerate(ds):
-    if i >= {count}:
+    if i >= __COUNT__:
         break
-    text = item.get("{ds_cfg['text_field']}", "")
+    text = item.get("__TEXT_FIELD__", "")
     token_counts.append(len(tok.encode(text)))
-    samples.append({{"text": text[:300]}})
+    samples.append({"text": text[:300]})
+    if (i+1) % 100 == 0:
+        _log(f"  Tokenized {i+1}/__COUNT__ rows...")
 
 avg = statistics.mean(token_counts) if token_counts else 0
+_log(f"  Sampled {len(token_counts)} rows, avg {avg:.0f} tokens/row ({time.time()-_t0:.1f}s)")
 
-# 估算总tokens
-if "{ds_cfg['format']}" == "parquet":
+_log("Step 4/5: Estimating total tokens...")
+_t0 = time.time()
+if "__FORMAT__" == "parquet":
     import pyarrow.parquet as pq, pyarrow.compute as pc
-    total_tokens = 0
-    for f in files:
-        try:
-            t = pq.read_table(f, columns=["token_count"])
-            total_tokens += int(pc.sum(t["token_count"]).as_py())
-        except:
-            pass
-    if total_tokens == 0:
-        # 用行数*平均估算
-        total_rows = sum(pq.ParquetFile(f).metadata.num_rows for f in files)
+    _first_schema = pq.ParquetFile(files[0]).schema_arrow
+    _has_tc = "token_count" in _first_schema.names
+    if _has_tc:
+        _log(f"  token_count column found, summing across {len(files)} files...")
+        total_tokens = 0
+        for _idx, _f in enumerate(files):
+            _t = pq.read_table(_f, columns=["token_count"])
+            total_tokens += int(pc.sum(_t["token_count"]).as_py())
+            if (_idx+1) % 50 == 0:
+                _log(f"  Summed {_idx+1}/{len(files)} files...")
+    else:
+        _log(f"  No token_count column, using row_count x avg_tokens across {len(files)} files...")
+        total_rows = 0
+        for _idx, _f in enumerate(files):
+            try:
+                total_rows += pq.ParquetFile(_f).metadata.num_rows
+            except:
+                pass
+            if (_idx+1) % 50 == 0:
+                _log(f"  Read metadata {_idx+1}/{len(files)} files...")
         total_tokens = int(total_rows * avg)
+    _log(f"  Estimation done: {total_tokens/1e9:.2f}B tokens ({time.time()-_t0:.1f}s)")
 else:
-    # jsonl: 估算行数
     wc = subprocess.run(["wc", "-l", files[0]], capture_output=True, text=True)
     lines_per_file = int(wc.stdout.split()[0]) if wc.returncode == 0 else 400000
     total_tokens = int(len(files) * lines_per_file * avg)
 
-result = {{
-    "dataset": "{ds_name}",
+_log("Step 5/5: Saving results...")
+result = {
+    "dataset": "__DS_NAME__",
     "files": len(files),
     "total_size_GB": round(sum(os.path.getsize(f) for f in files)/(1024**3), 1),
     "est_total_tokens_B": round(total_tokens/1e9, 2),
@@ -211,17 +238,27 @@ result = {{
     "avg_tokens_per_row": round(avg, 1),
     "median_tokens": int(statistics.median(token_counts)) if token_counts else 0,
     "file_list": files,
-}}
+    "samples": samples,
+}
 
-out = "{rt['log_dir']}/sample_{ds_name}.json"
+out = "__LOG_DIR__/sample___DS_NAME__.json"
 os.makedirs(os.path.dirname(out), exist_ok=True)
 with open(out, "w") as f:
     json.dump(result, f, indent=2, ensure_ascii=False)
 
-print(f"总tokens: {{result['est_total_tokens_B']}}B")
-print(f"平均tokens/条: {{result['avg_tokens_per_row']}}")
-print(f"结果保存: {{out}}")
+_log(f"Total tokens: {result['est_total_tokens_B']}B")
+_log(f"Avg tokens/row: {result['avg_tokens_per_row']}")
+_log(f"Result saved: {out}")
+_log("DONE")
 '''
+    return (script
+            .replace("__FORMAT__", ds_cfg['format'])
+            .replace("__GLOB_CODE__", glob_code.strip())
+            .replace("__TOKENIZER__", rt['tokenizer'])
+            .replace("__COUNT__", str(count))
+            .replace("__TEXT_FIELD__", ds_cfg['text_field'])
+            .replace("__DS_NAME__", ds_name)
+            .replace("__LOG_DIR__", rt['log_dir']))
 
 def _print_mix_plan(cfg, sample_results):
     """打印混合方案。"""
