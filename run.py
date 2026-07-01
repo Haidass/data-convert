@@ -18,6 +18,7 @@ import time
 import glob
 import subprocess
 import statistics
+import threading
 from pathlib import Path
 from datetime import datetime
 
@@ -38,7 +39,9 @@ def _validate(cfg):
     assert "runtime" in cfg, "配置缺少 runtime"
     assert "nodes" in cfg, "配置缺少 nodes"
     cfg.setdefault("mix", {})
-    cfg.setdefault("sampling", {"count": 1000, "wait_confirm": True})
+    cfg.setdefault("sampling", {"count": 1000, "wait_confirm": True,
+                                "method": "first_n", "per_file_count": 0,
+                                "text_preview_length": 500, "output": ""})
     cfg.setdefault("parallel", {"n_subs": "auto", "workers": 1, "shards_per_node": 1})
     cfg.setdefault("monitor", {"enabled": True})
 
@@ -104,6 +107,91 @@ def check_node(host, user, container):
         time.sleep(2)
     return True, "OK"
 
+def check_node_prerequisites(node, rt, out_base):
+    """全面检查节点前置条件: SSH/Docker/conda ms/挂载/CANN/驱动/磁盘空间。
+    返回 (all_ok, [(check_name, ok, detail)]) 。"""
+    host = node["host"]
+    user = node["user"]
+    container = rt["docker"]
+    cache_dir = rt["cache_dir"]
+    is_local = (host == "localhost" or host == _local_ip())
+
+    def _ssh_cmd(cmd_str):
+        """在节点上执行shell命令(本地或SSH)。返回 (returncode, stdout)。"""
+        if is_local:
+            r = subprocess.run(["bash", "-c", cmd_str], capture_output=True, text=True, timeout=15)
+        else:
+            r = subprocess.run(
+                ["ssh", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=no", f"{user}@{host}", cmd_str],
+                capture_output=True, text=True, timeout=15
+            )
+        return r.returncode, r.stdout.strip()
+
+    def _docker_cmd(cmd_str):
+        """在节点Docker容器内执行命令。返回 (returncode, stdout)。"""
+        return _ssh_cmd(f"docker exec {container} bash -c '{cmd_str}'")
+
+    checks = []
+
+    # 1. SSH连通性
+    rc, out = _ssh_cmd("echo ok")
+    if rc != 0:
+        return False, [("SSH", False, "不可达")]
+    checks.append(("SSH", True, "OK"))
+
+    # 2. Docker容器运行状态
+    rc, out = _ssh_cmd(f"docker inspect -f '{{{{.State.Running}}}}' {container}")
+    if rc != 0 or out != "true":
+        # 尝试启动
+        _ssh_cmd(f"docker start {container}")
+        time.sleep(2)
+        rc, out = _ssh_cmd(f"docker inspect -f '{{{{.State.Running}}}}' {container}")
+    if rc != 0 or out != "true":
+        checks.append(("Docker", False, f"容器{container}未运行且无法启动"))
+        return False, checks  # 后续检查都依赖容器,直接返回
+    checks.append(("Docker", True, f"容器{container}运行中"))
+
+    # 3. conda ms环境(必须包含pyarrow/datasets/transformers)
+    rc, out = _docker_cmd("test -d /root/miniconda3/envs/ms && echo OK")
+    if rc != 0 or "OK" not in out:
+        checks.append(("conda ms", False, "缺少conda ms环境(需pyarrow/datasets/transformers)"))
+    else:
+        checks.append(("conda ms", True, "OK"))
+
+    # 4. 挂载目录(/mnt和/mnt/data1必须在容器内可见)
+    rc, out = _docker_cmd("test -d /mnt/models && test -d /mnt/data1 && echo OK")
+    if "OK" not in out:
+        checks.append(("挂载", False, "/mnt或/mnt/data1未挂载到容器"))
+    else:
+        checks.append(("挂载", True, "/mnt和/mnt/data1已挂载"))
+
+    # 5. CANN工具包(set_env.sh提供libhccl.so等)
+    rc, out = _docker_cmd("test -f /usr/local/Ascend/cann/ascend-toolkit/set_env.sh && echo OK")
+    if "OK" not in out:
+        checks.append(("CANN", False, "缺少CANN工具包(set_env.sh)"))
+    else:
+        checks.append(("CANN", True, "OK"))
+
+    # 6. NPU驱动库(libascend_hal.so等)
+    rc, out = _docker_cmd("test -d /usr/local/Ascend/driver/lib64 && echo OK")
+    if "OK" not in out:
+        checks.append(("驱动库", False, "缺少NPU驱动库(libascend_hal.so)"))
+    else:
+        checks.append(("驱动库", True, "OK"))
+
+    # 7. 缓存目录磁盘空间
+    cache_avail = _get_disk_avail(cache_dir, host, user)
+    cache_gb = _parse_size_to_gb(cache_avail)
+    checks.append(("缓存空间", cache_gb > 0, f"{cache_avail} [{cache_dir}]"))
+
+    # 8. 输出目录磁盘空间
+    output_avail = _get_disk_avail(out_base, host, user)
+    output_gb = _parse_size_to_gb(output_avail)
+    checks.append(("输出空间", output_gb > 0, f"{output_avail} [{out_base}]"))
+
+    all_ok = all(ok for _, ok, _ in checks)
+    return all_ok, checks
+
 # ============================================================================
 # 采样
 # ============================================================================
@@ -119,7 +207,7 @@ def run_sampling(cfg):
         print(f"{'='*60}")
         
         # 在Docker内运行采样脚本
-        script = _gen_sample_script(ds_name, ds_cfg, rt, cfg["sampling"]["count"])
+        script = _gen_sample_script(ds_name, ds_cfg, rt, cfg["sampling"])
         script_path = f"/tmp/sample_{ds_name}.py"
         with open(script_path, "w") as f:
             f.write(script)
@@ -134,7 +222,7 @@ def run_sampling(cfg):
             print(f"[WARN] 采样失败 (exit={r.returncode})")
         
         # 读取结果
-        result_path = os.path.join(rt["log_dir"], f"sample_{ds_name}.json")
+        result_path = cfg["sampling"].get("output") or os.path.join(rt["log_dir"], f"sample_{ds_name}.json")
         if os.path.exists(result_path):
             with open(result_path) as f:
                 results[ds_name] = json.load(f)
@@ -150,8 +238,15 @@ def run_sampling(cfg):
     
     return results
 
-def _gen_sample_script(ds_name, ds_cfg, rt, count):
-    """生成采样Python脚本。用普通字符串+replace避免f-string转义地狱。"""
+def _gen_sample_script(ds_name, ds_cfg, rt, sampling_cfg):
+    """生成采样Python脚本。支持 first_n / per_file / global 三种采样方式。"""
+    count = sampling_cfg.get("count", 1000)
+    method = sampling_cfg.get("method", "first_n")
+    per_file_count = sampling_cfg.get("per_file_count", 0)
+    preview_len = sampling_cfg.get("text_preview_length", 500)
+    output_path = sampling_cfg.get("output") or os.path.join(rt["log_dir"], f"sample_{ds_name}.json")
+
+    # --- glob code ---
     subdirs = ds_cfg.get("subdirs", [])
     if subdirs:
         glob_code = "subdirs = %r\n" % subdirs
@@ -161,8 +256,196 @@ def _gen_sample_script(ds_name, ds_cfg, rt, count):
     else:
         glob_code = "files = sorted(glob.glob(os.path.join(%r, '**', '*.%s'), recursive=True))\n" % (ds_cfg['input'], ds_cfg['format'])
 
-    # 用普通字符串模板+占位符替换，彻底避免 {{ }} 转义问题
-    script = '''import json, os, glob, statistics, subprocess, time
+    # --- method-specific sampling code ---
+    fmt = ds_cfg.get('format', 'parquet')
+
+    if method == "per_file":
+        if per_file_count > 0:
+            per_file_val = str(per_file_count)
+        else:
+            per_file_val = "max(1, %d // len(files))" % count
+
+        if fmt == "jsonl":
+            sampling_code = '''
+_t0 = time.time()
+import json as _json
+PER_FILE = __PER_FILE__
+_log(f"Step 3/5: Sampling {PER_FILE} rows/file from each of {len(files)} files (total ~{PER_FILE * len(files)})...")
+samples = []
+token_counts = []
+for fi, fpath in enumerate(files):
+    try:
+        fsize = os.path.getsize(fpath)
+        lines = []
+        for _attempt in range(3):
+            offset = random.randint(0, max(0, fsize - 1048576))
+            with open(fpath, 'rb') as fh:
+                fh.seek(offset)
+                if offset > 0:
+                    fh.readline()
+                while len(lines) < PER_FILE:
+                    line = fh.readline()
+                    if not line:
+                        break
+                    lines.append(line.decode('utf-8', errors='replace'))
+            if len(lines) >= PER_FILE:
+                break
+        for line in lines[:PER_FILE]:
+            row = _json.loads(line)
+            text = row.get("__TEXT_FIELD__", "") or ""
+            score = str(row.get("score", ""))
+            source = str(row.get("source", ""))
+            token_counts.append(len(tok.encode(text)))
+            samples.append({"text": text[:__PREVIEW_LEN__], "score": score, "source": source, "file": os.path.basename(fpath)})
+    except Exception as e:
+        _log(f"  [WARN] file {fi+1} failed: {e}")
+    if (fi+1) % 10 == 0:
+        _log(f"  Sampled from {fi+1}/{len(files)} files, {len(samples)} total samples...")
+avg = statistics.mean(token_counts) if token_counts else 0
+_log(f"  Done: {len(token_counts)} samples from {len(files)} files, avg {avg:.0f} tokens/row ({time.time()-_t0:.1f}s)")
+'''.replace("__PER_FILE__", per_file_val)
+        else:
+            sampling_code = '''
+_t0 = time.time()
+import pyarrow.parquet as pq
+PER_FILE = __PER_FILE__
+_log(f"Step 3/5: Sampling {PER_FILE} rows/file from each of {len(files)} files (total ~{PER_FILE * len(files)})...")
+samples = []
+token_counts = []
+for fi, fpath in enumerate(files):
+    try:
+        pf = pq.ParquetFile(fpath)
+        nrg = pf.metadata.num_row_groups
+        rg = random.randint(0, max(0, nrg - 1))
+        _schema = pf.schema_arrow
+        _cols = ["__TEXT_FIELD__"]
+        if "score" in _schema.names: _cols.append("score")
+        if "source" in _schema.names: _cols.append("source")
+        table = pf.read_row_group(rg, columns=_cols)
+        nrows = len(table)
+        n_sample = min(PER_FILE, nrows)
+        indices = sorted(random.sample(range(nrows), n_sample))
+        col_text = table.column("__TEXT_FIELD__")
+        col_score = table.column("score") if "score" in table.column_names else None
+        col_source = table.column("source") if "source" in table.column_names else None
+        for idx in indices:
+            text = col_text[idx].as_py() or ""
+            score = str(col_score[idx].as_py()) if col_score else ""
+            source = str(col_source[idx].as_py()) if col_source else ""
+            token_counts.append(len(tok.encode(text)))
+            samples.append({"text": text[:__PREVIEW_LEN__], "score": score, "source": source, "file": os.path.basename(fpath)})
+    except Exception as e:
+        _log(f"  [WARN] file {fi+1} failed: {e}")
+    if (fi+1) % 10 == 0:
+        _log(f"  Sampled from {fi+1}/{len(files)} files, {len(samples)} total samples...")
+avg = statistics.mean(token_counts) if token_counts else 0
+_log(f"  Done: {len(token_counts)} samples from {len(files)} files, avg {avg:.0f} tokens/row ({time.time()-_t0:.1f}s)")
+'''.replace("__PER_FILE__", per_file_val)
+
+    elif method == "global":
+        if fmt == "jsonl":
+            sampling_code = '''
+_t0 = time.time()
+import json as _json
+TARGET = __COUNT__
+_log(f"Step 3/5: Reservoir sampling {TARGET} rows across all {len(files)} files...")
+reservoir = []
+total_seen = 0
+for fi, fpath in enumerate(files):
+    try:
+        fsize = os.path.getsize(fpath)
+        offset = random.randint(0, max(0, fsize - 5242880))
+        with open(fpath, 'rb') as fh:
+            fh.seek(offset)
+            if offset > 0:
+                fh.readline()
+            for raw_line in fh:
+                total_seen += 1
+                line = raw_line.decode('utf-8', errors='replace')
+                if len(reservoir) < TARGET:
+                    reservoir.append(line)
+                else:
+                    j = random.randint(0, total_seen - 1)
+                    if j < TARGET:
+                        reservoir[j] = line
+    except Exception as e:
+        pass
+    if (fi+1) % 20 == 0:
+        _log(f"  Scanned {fi+1}/{len(files)} files, seen {total_seen} rows, reservoir={len(reservoir)}")
+_log(f"  Reservoir done: {len(reservoir)} from {total_seen} rows ({time.time()-_t0:.1f}s)")
+samples = []
+token_counts = []
+for line in reservoir:
+    row = _json.loads(line)
+    text = row.get("__TEXT_FIELD__", "") or ""
+    token_counts.append(len(tok.encode(text)))
+    samples.append({"text": text[:__PREVIEW_LEN__], "score": str(row.get("score", "")), "source": str(row.get("source", ""))})
+avg = statistics.mean(token_counts) if token_counts else 0
+_log(f"  Tokenized {len(token_counts)} reservoir samples, avg {avg:.0f} tokens/row ({time.time()-_t0:.1f}s)")
+'''
+        else:
+            sampling_code = '''
+_t0 = time.time()
+import pyarrow.parquet as pq
+TARGET = __COUNT__
+_log(f"Step 3/5: Reservoir sampling {TARGET} rows across all {len(files)} files...")
+reservoir = []
+total_seen = 0
+for fi, fpath in enumerate(files):
+    try:
+        pf = pq.ParquetFile(fpath)
+        nrg = pf.metadata.num_row_groups
+        rg = random.randint(0, max(0, nrg - 1))
+        _schema = pf.schema_arrow
+        _cols = ["__TEXT_FIELD__"]
+        if "score" in _schema.names: _cols.append("score")
+        if "source" in _schema.names: _cols.append("source")
+        table = pf.read_row_group(rg, columns=_cols)
+        for row in table.to_pylist():
+            total_seen += 1
+            text = row.get("__TEXT_FIELD__", "") or ""
+            if len(reservoir) < TARGET:
+                reservoir.append((text, str(row.get("score", "")), str(row.get("source", ""))))
+            else:
+                j = random.randint(0, total_seen - 1)
+                if j < TARGET:
+                    reservoir[j] = (text, str(row.get("score", "")), str(row.get("source", "")))
+    except Exception as e:
+        pass
+    if (fi+1) % 20 == 0:
+        _log(f"  Scanned {fi+1}/{len(files)} files, seen {total_seen} rows, reservoir={len(reservoir)}")
+_log(f"  Reservoir done: {len(reservoir)} from {total_seen} rows ({time.time()-_t0:.1f}s)")
+samples = []
+token_counts = []
+for text, score, source in reservoir:
+    token_counts.append(len(tok.encode(text)))
+    samples.append({"text": text[:__PREVIEW_LEN__], "score": score, "source": source})
+avg = statistics.mean(token_counts) if token_counts else 0
+_log(f"  Tokenized {len(token_counts)} reservoir samples, avg {avg:.0f} tokens/row ({time.time()-_t0:.1f}s)")
+'''
+
+    else:  # first_n
+        sampling_code = '''
+_t0 = time.time()
+_log(f"Step 3/5: Streaming first __COUNT__ rows from first 2 files...")
+from datasets import load_dataset
+ds = load_dataset("__FORMAT__", data_files=files[:2], split="train", streaming=True)
+samples = []
+token_counts = []
+for i, item in enumerate(ds):
+    if i >= __COUNT__:
+        break
+    text = item.get("__TEXT_FIELD__", "")
+    token_counts.append(len(tok.encode(text)))
+    samples.append({"text": text[:__PREVIEW_LEN__], "score": str(item.get("score", "")), "source": str(item.get("source", ""))})
+    if (i+1) % 200 == 0:
+        _log(f"  Sampled {i+1}/__COUNT__ rows...")
+avg = statistics.mean(token_counts) if token_counts else 0
+_log(f"  Sampled {len(token_counts)} rows, avg {avg:.0f} tokens/row ({time.time()-_t0:.1f}s)")
+'''
+
+    # --- full script template ---
+    script = '''import json, os, glob, statistics, subprocess, time, random
 
 def _log(msg):
     print(f"[sample] {msg}", flush=True)
@@ -178,24 +461,7 @@ from transformers import AutoTokenizer
 tok = AutoTokenizer.from_pretrained("__TOKENIZER__", trust_remote_code=True)
 _log(f"  Tokenizer ready ({time.time()-_t0:.1f}s)")
 
-_log("Step 3/5: Streaming __COUNT__ rows for tokenization...")
-_t0 = time.time()
-from datasets import load_dataset
-ds = load_dataset("__FORMAT__", data_files=files[:2], split="train", streaming=True)
-
-samples = []
-token_counts = []
-for i, item in enumerate(ds):
-    if i >= __COUNT__:
-        break
-    text = item.get("__TEXT_FIELD__", "")
-    token_counts.append(len(tok.encode(text)))
-    samples.append({"text": text[:300]})
-    if (i+1) % 100 == 0:
-        _log(f"  Tokenized {i+1}/__COUNT__ rows...")
-
-avg = statistics.mean(token_counts) if token_counts else 0
-_log(f"  Sampled {len(token_counts)} rows, avg {avg:.0f} tokens/row ({time.time()-_t0:.1f}s)")
+__SAMPLING_CODE__
 
 _log("Step 4/5: Estimating total tokens...")
 _t0 = time.time()
@@ -241,7 +507,7 @@ result = {
     "samples": samples,
 }
 
-out = "__LOG_DIR__/sample___DS_NAME__.json"
+out = "__OUTPUT_PATH__"
 os.makedirs(os.path.dirname(out), exist_ok=True)
 with open(out, "w") as f:
     json.dump(result, f, indent=2, ensure_ascii=False)
@@ -252,13 +518,15 @@ _log(f"Result saved: {out}")
 _log("DONE")
 '''
     return (script
+            .replace("__SAMPLING_CODE__", sampling_code)
             .replace("__FORMAT__", ds_cfg['format'])
             .replace("__GLOB_CODE__", glob_code.strip())
             .replace("__TOKENIZER__", rt['tokenizer'])
             .replace("__COUNT__", str(count))
             .replace("__TEXT_FIELD__", ds_cfg['text_field'])
+            .replace("__PREVIEW_LEN__", str(preview_len))
             .replace("__DS_NAME__", ds_name)
-            .replace("__LOG_DIR__", rt['log_dir']))
+            .replace("__OUTPUT_PATH__", output_path))
 
 def _print_mix_plan(cfg, sample_results):
     """打印混合方案。"""
@@ -286,6 +554,84 @@ def _print_mix_plan(cfg, sample_results):
 # Shard准备
 # ============================================================================
 
+def _docker_parquet_token_counts(cfg, ds_name, all_files, avg_tokens):
+    """在Docker容器内(conda ms环境)读取parquet文件的token_count，返回每文件的token数列表。
+    宿主机无pyarrow，必须委托给容器内的ms环境运行。"""
+    if not all_files:
+        return []
+
+    rt = cfg["runtime"]
+    container = rt["docker"]
+
+    # 写文件列表到临时JSON
+    list_path = f"/tmp/_pq_files_{ds_name}.json"
+    with open(list_path, "w") as f:
+        json.dump({"files": all_files, "avg_tokens": avg_tokens}, f)
+
+    # 生成脚本（普通三引号字符串，避免f-string嵌套问题）
+    script = '''import json, sys, pyarrow.parquet as pq, pyarrow.compute as pc
+
+with open(sys.argv[1]) as f:
+    data = json.load(f)
+files = data["files"]
+avg = data["avg_tokens"]
+out_path = sys.argv[2]
+
+result = []
+for i, fpath in enumerate(files):
+    try:
+        t = pq.read_table(fpath, columns=["token_count"])
+        ft = int(pc.sum(t["token_count"]).as_py())
+    except Exception:
+        try:
+            ft = int(pq.ParquetFile(fpath).metadata.num_rows * avg)
+        except Exception:
+            ft = 0
+    result.append(ft)
+    if (i+1) % 50 == 0:
+        print(f"  Read {i+1}/{len(files)} files...", flush=True)
+
+with open(out_path, "w") as f:
+    json.dump(result, f)
+print(f"DONE: {len(result)} files counted", flush=True)
+'''
+    script_path = f"/tmp/_pq_count_{ds_name}.py"
+    with open(script_path, "w") as f:
+        f.write(script)
+
+    # 复制脚本和文件列表到容器
+    subprocess.run(["docker", "cp", script_path, f"{container}:/tmp/_pq_count.py"])
+    subprocess.run(["docker", "cp", list_path, f"{container}:/tmp/_pq_files.json"])
+
+    # 在容器内运行（conda ms环境有pyarrow 21.0.0），stream=True实时显示进度
+    print(f"  在Docker容器内读取parquet元数据（{len(all_files)}文件）...")
+    docker_exec(
+        container,
+        "python3 -u /tmp/_pq_count.py /tmp/_pq_files.json /tmp/_pq_result.json",
+        workdir=rt["mindspeed_dir"],
+        stream=True,
+    )
+
+    # 从容器复制结果文件到宿主机
+    result_host_path = f"/tmp/_pq_result_{ds_name}.json"
+    subprocess.run(["docker", "cp", f"{container}:/tmp/_pq_result.json", result_host_path])
+
+    file_tokens = []
+    if os.path.exists(result_host_path):
+        try:
+            with open(result_host_path) as f:
+                file_tokens = json.load(f)
+        except Exception:
+            pass
+
+    if not file_tokens or len(file_tokens) != len(all_files):
+        print(f"  [WARN] Docker内pyarrow读取失败，用文件大小估算")
+        total_size = sum(os.path.getsize(f) for f in all_files) if all_files else 1
+        est_total = avg_tokens * len(all_files)
+        file_tokens = [int(os.path.getsize(f) / total_size * est_total) for f in all_files] if total_size > 0 else [0] * len(all_files)
+
+    return file_tokens
+
 def prepare_shards(cfg, sample_results):
     """根据采样结果创建shard软链接目录。"""
     rt = cfg["runtime"]
@@ -305,15 +651,8 @@ def prepare_shards(cfg, sample_results):
         # 计算需要多少文件达到目标tokens
         if ds_cfg["format"] == "parquet":
             # parquet有精确行数，用token_count字段
-            import pyarrow.parquet as pq, pyarrow.compute as pc
-            file_tokens = []
-            for f in all_files:
-                try:
-                    t = pq.read_table(f, columns=["token_count"])
-                    ft = int(pc.sum(t["token_count"]).as_py())
-                except:
-                    ft = int(pq.ParquetFile(f).metadata.num_rows * avg_tokens)
-                file_tokens.append(ft)
+            # 宿主机无pyarrow，委托给Docker容器内的conda ms环境
+            file_tokens = _docker_parquet_token_counts(cfg, ds_name, all_files, avg_tokens)
         else:
             # jsonl: 用文件大小比例估算
             total_size = sum(os.path.getsize(f) for f in all_files)
@@ -458,8 +797,9 @@ def _write_configs(cfg, shard_info, sample_results):
             "shard_count": len(shards),
         }
     
-    # 保存sample_result到NFS（供远程节点读取）
-    sample_path = os.path.join(out_base, "sample_result.json")
+    # 保存sample_result到NFS（按配置名区分,供--resume读取）
+    config_name = cfg.get("_config_name", "default")
+    sample_path = os.path.join(out_base, f"sample_result_{config_name}.json")
     with open(sample_path, "w") as f:
         json.dump(sample_results, f, indent=2, ensure_ascii=False)
     
@@ -471,6 +811,153 @@ def _write_configs(cfg, shard_info, sample_results):
 # ============================================================================
 # 转换执行
 # ============================================================================
+
+def _get_disk_avail(path, host="localhost", user="root"):
+    """获取路径所在磁盘的可用空间（如'2.0T'）。
+    如果path不存在（如cache_dir尚未创建），逐级回退到父目录。"""
+    # 逐级回退：path不存在时尝试父目录，直到/或path不变
+    check_path = path
+    fallback_paths = []
+    while True:
+        fallback_paths.append(check_path)
+        parent = os.path.dirname(check_path)
+        if parent == check_path or parent == "/":
+            break
+        check_path = parent
+
+    for cp in fallback_paths:
+        if host == "localhost" or host == _local_ip():
+            r = subprocess.run(["df", "-h", cp], capture_output=True, text=True, timeout=10)
+        else:
+            r = subprocess.run(["ssh", "-o", "ConnectTimeout=5", f"{user}@{host}", f"df -h {cp}"],
+                               capture_output=True, text=True, timeout=10)
+        if r.returncode == 0:
+            lines = r.stdout.strip().split("\n")
+            if len(lines) >= 2:
+                parts = lines[-1].split()
+                if len(parts) >= 4:
+                    return parts[3]  # Avail列
+    return "未知"
+
+def _parse_size_to_gb(size_str):
+    """将df输出的尺寸字符串(如'2.0T','500G')转为GB数字。"""
+    s = size_str.strip().upper()
+    if not s or s == "未知":
+        return 0
+    try:
+        if s.endswith("T"):
+            return float(s[:-1]) * 1024
+        if s.endswith("G"):
+            return float(s[:-1])
+        if s.endswith("M"):
+            return float(s[:-1]) / 1024
+        if s.endswith("K"):
+            return float(s[:-1]) / (1024 * 1024)
+        return float(s) / (1024**3)
+    except ValueError:
+        return 0
+
+def _shard_is_completed(out_dir, shard_name, text_field):
+    """检查某个shard的bin/idx文件是否都存在且非空。"""
+    prefix = os.path.join(out_dir, shard_name)
+    bin_file = f"{prefix}_{text_field}_document.bin"
+    idx_file = f"{prefix}_{text_field}_document.idx"
+    return (os.path.exists(bin_file) and os.path.getsize(bin_file) > 0 and
+            os.path.exists(idx_file) and os.path.getsize(idx_file) > 0)
+
+def _filter_completed_shards(cfg, shard_info):
+    """过滤掉已完成的shard(bin/idx都存在且非空)。
+    返回 (filtered_shard_info, skipped_count, skipped_detail)。"""
+    out_base = cfg["output"]["base_dir"]
+    filtered = {}
+    skipped_count = 0
+    skipped_detail = []  # [(ds_name, shard_name)]
+
+    for ds_name, shards in shard_info.items():
+        ds_out = cfg["output"]["subdir"].get(ds_name, ds_name)
+        text_field = cfg["datasets"][ds_name]["text_field"]
+        out_dir = os.path.join(out_base, ds_out)
+
+        remaining = []
+        for shard in shards:
+            if _shard_is_completed(out_dir, shard["name"], text_field):
+                skipped_count += 1
+                skipped_detail.append((ds_out, shard["name"]))
+            else:
+                remaining.append(shard)
+
+        if remaining:
+            filtered[ds_name] = remaining
+
+    return filtered, skipped_count, skipped_detail
+
+def _print_conversion_plan(cfg, shard_info):
+    """转换前显示各节点方案、磁盘空间、预计时间，等待用户确认。"""
+    rt = cfg["runtime"]
+    out_base = cfg["output"]["base_dir"]
+    cache_dir = rt["cache_dir"]
+
+    # 按节点分组
+    node_tasks = {}
+    for ds_name, shards in shard_info.items():
+        ds_out = cfg["output"]["subdir"].get(ds_name, ds_name)
+        for shard in shards:
+            host = shard["node"]["host"]
+            node_tasks.setdefault(host, []).append((ds_out, shard))
+
+    print(f"\n{'='*60}")
+    print("转换方案")
+    print(f"{'='*60}")
+    print(f"  并行模式: {len(node_tasks)}个节点同时转换")
+
+    total_output_gb = 0
+    warnings = []
+
+    for host, tasks in node_tasks.items():
+        node = next(n for n in cfg["nodes"] if n["host"] == host)
+
+        node_tokens = sum(s["est_tokens"] for _, s in tasks)
+        node_bin_gb = node_tokens * 4 / (1024**3)
+        node_input_gb = sum(os.path.getsize(f) for _, s in tasks for f in s["files"]) / (1024**3)
+        node_cache_gb = node_input_gb * 2
+        total_output_gb += node_bin_gb
+
+        cache_avail = _get_disk_avail(cache_dir, host, node["user"])
+        output_avail = _get_disk_avail(out_base, host, node["user"])
+        cache_avail_gb = _parse_size_to_gb(cache_avail)
+        output_avail_gb = _parse_size_to_gb(output_avail)
+
+        cache_ok = cache_avail_gb > node_cache_gb
+        output_ok = output_avail_gb > node_bin_gb
+        if not cache_ok:
+            warnings.append(f"{node['alias']} 缓存空间不足: 需要{node_cache_gb:.0f}GB, 可用{cache_avail}")
+        if not output_ok:
+            warnings.append(f"{node['alias']} 输出空间不足: 需要{node_bin_gb:.0f}GB, 可用{output_avail}")
+
+        # 估算时间 (约1分钟/1B tokens, 基于之前n-subs=128的实测)
+        est_minutes = max(1, node_tokens / 1e9 * 1.0)
+
+        print(f"\n  {node['alias']} ({host}):")
+        print(f"    分配: {len(tasks)}个shard")
+        for ds_out, shard in tasks:
+            shard_gb = shard["est_tokens"] * 4 / (1024**3)
+            print(f"      {shard['name']}: {len(shard['files'])}文件, ~{shard['est_tokens']/1e9:.1f}B tokens, ~{shard_gb:.0f}GB")
+        print(f"    合计: ~{node_tokens/1e9:.1f}B tokens, 输出~{node_bin_gb:.0f}GB")
+        print(f"    缓存: 需要~{node_cache_gb:.0f}GB(临时), 可用{cache_avail} [{cache_dir}]")
+        print(f"    输出: 需要~{node_bin_gb:.0f}GB, 可用{output_avail} [{out_base}]")
+        print(f"    预计耗时: ~{est_minutes:.0f}分钟")
+
+    print(f"\n  总输出: ~{total_output_gb:.0f}GB ({out_base})")
+
+    if warnings:
+        print(f"\n  ⚠ 警告:")
+        for w in warnings:
+            print(f"    - {w}")
+
+    ans = input("\n确认开始转换? [y/N]: ")
+    if ans.lower() != "y":
+        print("用户取消。")
+        sys.exit(0)
 
 def launch_conversion(cfg, shard_info):
     """在所有节点上并行启动转换。"""
@@ -489,11 +976,12 @@ def launch_conversion(cfg, shard_info):
             node_tasks.setdefault(host, []).append((ds_out, shard))
     
     total_start = time.time()
-    procs = []
+    
+    # 为所有节点生成脚本并同时启动（真并行）
+    node_procs = []  # [[node, popen, output_lines, script_path]]
     
     for host, tasks in node_tasks.items():
         node = next(n for n in cfg["nodes"] if n["host"] == host)
-        # 生成该节点的转换脚本
         script = _gen_node_script(cfg, tasks, n_subs, workers)
         script_path = os.path.join(log_dir, f"run_{node['alias']}.sh")
         with open(script_path, "w") as f:
@@ -503,17 +991,52 @@ def launch_conversion(cfg, shard_info):
         print(f"启动 {node['alias']} ({host}): {len(tasks)}个shard...")
         
         if host == "localhost" or host == _local_ip():
-            p = subprocess.run(["bash", script_path], capture_output=True, text=True, timeout=7200)
-            procs.append((node, p))
+            p = subprocess.Popen(
+                ["bash", script_path],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+            )
         else:
             # SCP脚本到远程节点并执行
             remote_path = f"/tmp/run_{node['alias']}.sh"
             subprocess.run(["scp", "-o", "StrictHostKeyChecking=no", script_path, f"{node['user']}@{host}:{remote_path}"], timeout=30)
-            p = subprocess.run(
+            p = subprocess.Popen(
                 ["ssh", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no", f"{node['user']}@{host}", f"bash {remote_path}"],
-                capture_output=True, text=True, timeout=7200
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
             )
-            procs.append((node, p))
+        
+        node_procs.append([node, p, [], script_path])
+    
+    # 用线程同时读取所有节点的实时输出
+    def _read_node_output(np):
+        node, p, output_lines, _ = np
+        prefix = f"[{node['alias']}]"
+        for line in p.stdout:
+            line_str = line.rstrip("\n")
+            # 过滤tqdm进度条(含\r的行),减少run.py主机的CPU开销
+            # 重要消息(echo/ERROR/INFO/完成等)不含\r,不受影响
+            if '\r' in line_str:
+                continue
+            if line_str.strip():
+                print(f"{prefix} {line_str}", flush=True)
+            output_lines.append(line_str)
+    
+    threads = []
+    for np in node_procs:
+        t = threading.Thread(target=_read_node_output, args=(np,))
+        t.start()
+        threads.append(t)
+    
+    for t in threads:
+        t.join()
+    
+    # 收集结果
+    procs = []
+    for node, p, output_lines, script_path in node_procs:
+        p.wait()
+        procs.append((node, subprocess.CompletedProcess(
+            args=script_path, returncode=p.returncode,
+            stdout="\n".join(output_lines)
+        )))
     
     total_time = time.time() - total_start
     
@@ -562,14 +1085,18 @@ def _gen_node_script(cfg, tasks, n_subs, workers):
     ]
     
     for ds_out, shard in tasks:
+        ds_name = next(k for k, v in cfg['output']['subdir'].items() if v == ds_out)
+        text_field = cfg['datasets'][ds_name]['text_field']
         out_dir = os.path.join(out_base, ds_out)
         out_prefix = os.path.join(out_dir, shard["name"])
-        bin_file = f"{out_prefix}_text_document.bin"
-        idx_file = f"{out_prefix}_text_document.idx"
+        bin_file = f"{out_prefix}_{text_field}_document.bin"
+        idx_file = f"{out_prefix}_{text_field}_document.idx"
         shard_dir = f"{cache_dir}/shard_links/{ds_out}/{shard['name']}"
         
         # 跳过已完成
         lines.append(f'# {ds_out}/{shard["name"]}')
+        # 清理上次中断残留的子分片中间文件(N_of_128_*)
+        lines.append(f'rm -f {out_dir}/*_of_128_{shard["name"]}_* 2>/dev/null || true')
         lines.append(f'if [ -f "{bin_file}" ] && [ -s "{bin_file}" ] && [ -f "{idx_file}" ] && [ -s "{idx_file}" ]; then')
         lines.append(f'    echo "[{shard["name"]}] {ds_out} 已存在，跳过"')
         lines.append(f'else')
@@ -590,13 +1117,13 @@ def _gen_node_script(cfg, tasks, n_subs, workers):
             f"export HF_DATASETS_CACHE=/mnt/models/huggingface_cache && "
             f"export XDG_CACHE_HOME=/mnt/models/.cache && "
             f"export TMPDIR={cache_dir} && "
-            f"python3 ./preprocess_data.py "
+            f"PYTHONUNBUFFERED=1 python3 -u ./preprocess_data.py "
             f"--input {shard_dir} "
             f"--tokenizer-name-or-path {tokenizer} "
             f"--tokenizer-type PretrainedFromHF "
             f"--handler-name GeneralPretrainHandler "
             f"--output-prefix {out_prefix} "
-            f"--json-keys {cfg['datasets'][next(k for k,v in cfg['output']['subdir'].items() if v==ds_out)]['text_field']} "
+            f"--json-keys {text_field} "
             f"--cache-dir {cache_dir} "
             f"{append_eod} "
             f"--workers {workers} "
@@ -604,18 +1131,27 @@ def _gen_node_script(cfg, tasks, n_subs, workers):
             f"--log-interval {log_interval}"
             f"'"
         )
-        lines.append(f'    {docker_cmd} >> {log_dir}/{shard["name"]}.log 2>&1')
+        lines.append(f'    {docker_cmd} 2>&1 | tee {log_dir}/{shard["name"]}.log')
         lines.append(f'    T1=$(date +%s)')
         lines.append(f'    echo "[{shard["name"]}] {ds_out} 完成 ($((T1-T0))秒)"')
+        # 转换完成后清理子分片中间文件(preprocess_data.py通常会自动清理,这里兜底)
+        lines.append(f'    rm -f {out_dir}/*_of_128_{shard["name"]}_* 2>/dev/null || true')
         lines.append(f'fi')
         lines.append("")
         
-        # 缓存清理
-        lines.append(f'rm -rf {cache_dir}/*.arrow {cache_dir}/*.lock 2>/dev/null || true')
+        # 缓存清理(关键: 必须清理parquet/子目录,否则HF Arrow缓存累积~96GB/shard)
+        lines.append(f'rm -rf {cache_dir}/parquet 2>/dev/null || true')
+        lines.append(f'rm -f {cache_dir}/*.arrow {cache_dir}/*.lock 2>/dev/null || true')
         lines.append(f'find /mnt/models/huggingface_cache/datasets -name "*.arrow" -delete 2>/dev/null || true')
         lines.append(f'find /mnt/models/huggingface_cache/datasets -name "*.lock" -delete 2>/dev/null || true')
         lines.append("")
-    
+
+    # 所有shard完成后清理临时缓存(HF Arrow缓存、symlinks、torchinductor等)
+    lines.append(f'# 清理临时缓存')
+    lines.append(f'rm -rf {cache_dir}/* 2>/dev/null || true')
+    lines.append(f'find /mnt/models/huggingface_cache/datasets -name "*.arrow" -delete 2>/dev/null || true')
+    lines.append(f'find /mnt/models/huggingface_cache/datasets -name "*.lock" -delete 2>/dev/null || true')
+    lines.append(f'echo "[cleanup] 已清理临时缓存: {cache_dir}"')
     lines.append(f'echo "NODE_DONE"')
     return "\n".join(lines)
 
@@ -637,8 +1173,9 @@ def verify_and_summarize(cfg):
     for ds_name in cfg["datasets"]:
         ds_out = cfg["output"]["subdir"].get(ds_name, ds_name)
         out_dir = os.path.join(out_base, ds_out)
+        text_field = cfg['datasets'][ds_name]['text_field']
         
-        bins = sorted(glob.glob(os.path.join(out_dir, "shard_*_text_document.bin")))
+        bins = sorted(glob.glob(os.path.join(out_dir, f"shard_*_{text_field}_document.bin")))
         ds_bytes = sum(os.path.getsize(b) for b in bins)
         ds_tokens = ds_bytes // 4
         
@@ -674,15 +1211,31 @@ def main():
     
     cfg = load_config(args.config)
     rt = cfg["runtime"]
+    cfg["_config_name"] = os.path.splitext(os.path.basename(args.config))[0]
     
     print(f"{'='*60}")
     print(f"数据转换: {args.config}")
     print(f"{'='*60}")
     
-    # 检查节点
+    # 检查节点前置条件
+    print(f"\n{'='*60}")
+    print("节点前置条件检查")
+    print(f"{'='*60}")
+    all_nodes_ok = True
     for node in cfg["nodes"]:
-        ok, msg = check_node(node["host"], node["user"], rt["docker"])
-        print(f"  {node['alias']} ({node['host']}): {msg}")
+        ok, checks = check_node_prerequisites(node, rt, cfg["output"]["base_dir"])
+        mark = "✓" if ok else "✗"
+        print(f"\n  {mark} {node['alias']} ({node['host']}):")
+        for check_name, check_ok, detail in checks:
+            m = "✓" if check_ok else "✗"
+            print(f"      {m} {check_name}: {detail}")
+        if not ok:
+            all_nodes_ok = False
+
+    if not all_nodes_ok:
+        print(f"\n  ⚠ 部分节点前置条件不满足，请修复后重试。")
+        sys.exit(1)
+    print(f"\n  所有节点前置条件满足。")
     
     os.makedirs(rt["log_dir"], exist_ok=True)
     os.makedirs(rt["cache_dir"], exist_ok=True)
@@ -691,8 +1244,9 @@ def main():
     if not args.skip_sample and not args.resume:
         sample_results = run_sampling(cfg)
     else:
-        # 从NFS读取之前的采样结果
-        sample_path = os.path.join(cfg["output"]["base_dir"], "sample_result.json")
+        # 从NFS读取之前的采样结果(按配置名区分,避免不同配置互相干扰)
+        config_name = cfg.get("_config_name", "default")
+        sample_path = os.path.join(cfg["output"]["base_dir"], f"sample_result_{config_name}.json")
         if os.path.exists(sample_path):
             with open(sample_path) as f:
                 sample_results = json.load(f)
@@ -709,7 +1263,24 @@ def main():
     print("准备shard目录")
     print(f"{'='*60}")
     shard_info = prepare_shards(cfg, sample_results)
-    
+
+    # --resume/--skip-sample: 过滤已完成的shard,只显示剩余
+    if args.resume or args.skip_sample:
+        shard_info, skipped, skipped_detail = _filter_completed_shards(cfg, shard_info)
+        if skipped > 0:
+            print(f"\n  已完成 {skipped} 个shard,跳过:")
+            for ds_out, sname in skipped_detail:
+                print(f"    ✓ {ds_out}/{sname}")
+        total_remaining = sum(len(shards) for shards in shard_info.values())
+        if total_remaining == 0:
+            print(f"\n  所有shard已完成,无需转换。")
+            verify_and_summarize(cfg)
+            return
+        print(f"  剩余 {total_remaining} 个shard待转换。")
+
+    # 转换方案确认
+    _print_conversion_plan(cfg, shard_info)
+
     # 转换
     print(f"\n{'='*60}")
     print("启动转换")

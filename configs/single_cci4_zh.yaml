@@ -1,0 +1,92 @@
+# CCI4 中文数据集 — 三个子目录分别转换, 各自输出到独立目录
+# 数据: zh_cc-high-loss0 (72文件, 124GB), zh_cc-high-loss1 (108文件, 198GB), zh_cc-high-loss2 (21文件, 32GB)
+# 格式: JSONL, 每行 {"text": "...", "metadata": {...}}
+# 用法: python3 run.py configs/single_cci4_zh.yaml
+
+datasets:
+  cci4-loss0:
+    input: "/mnt/models/DATA_INIT/CCI4_zh_cc"
+    format: jsonl
+    text_field: text
+    handler: GeneralPretrainHandler
+    subdirs:
+      - zh_cc-high-loss0
+  cci4-loss1:
+    input: "/mnt/models/DATA_INIT/CCI4_zh_cc"
+    format: jsonl
+    text_field: text
+    handler: GeneralPretrainHandler
+    subdirs:
+      - zh_cc-high-loss1
+  cci4-loss2:
+    input: "/mnt/models/DATA_INIT/CCI4_zh_cc"
+    format: jsonl
+    text_field: text
+    handler: GeneralPretrainHandler
+    subdirs:
+      - zh_cc-high-loss2
+
+mix:
+  # 三个子集各自独立全量转换, 不做配比混合
+  # ratio全设1.0: 每个数据集的预算上限 = target_tokens, 远超各自实际token量
+  target_tokens: 200_000_000_000          # 200B — 远超任何单一子集, 确保全选
+  bin_target_tokens: 10_000_000_000        # 每个shard约10B tokens (~40GB bin文件)
+  ratio:
+    cci4-loss0: 1.0
+    cci4-loss1: 1.0
+    cci4-loss2: 1.0
+
+output:
+  base_dir: "/mnt/models/DATA_BIN/CPM"
+  subdir:
+    cci4-loss0: "cci4-zh-loss0"
+    cci4-loss1: "cci4-zh-loss1"
+    cci4-loss2: "cci4-zh-loss2"
+
+sampling:
+  count: 1000
+  method: per_file
+  per_file_count: 0
+  wait_confirm: true
+
+runtime:
+  docker: verl
+  mindspeed_dir: "/mnt/models/CODE/MindSpeed-LLM-v2.3.0"
+  tokenizer: "/mnt/models/MODELS/MiniCPM"
+  cache_dir: "/mnt/data1/tmp-convert-cci4"
+  log_dir: "/mnt/data1/logs/convert-cci4"
+  append_eod: true
+
+parallel:
+  n_subs: auto
+  workers: 1
+
+nodes:
+  - host: "110.129.0.5"
+    user: root
+    alias: "gpu-server-05"
+  - host: "110.129.0.7"
+    user: root
+    alias: "gpu-server-06"
+  - host: "110.129.0.12"
+    user: root
+    alias: "gpu-server-07"
+  - host: "110.129.0.14"
+    user: root
+    alias: "gpu-server-08"
+  - host: "110.129.0.16"
+    user: root
+    alias: "gpu-server-02"
+  - host: "110.129.0.18"
+    user: root
+    alias: "gpu-server-03"
+  - host: "110.129.0.20"
+    user: root
+    alias: "gpu-server-00"
+  - host: "110.129.0.22"
+    user: root
+    alias: "gpu-server-01"
+
+monitor:
+  enabled: true
+  refresh_interval: 3

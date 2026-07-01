@@ -12,7 +12,7 @@ datasets:
 
 mix:
   target_tokens: 200_000_000_000       # 200B — 设高值确保选中全部256个文件
-  bin_target_tokens: 5_000_000_000     # 每个shard约5B tokens (~20GB bin文件)
+  bin_target_tokens: 10_000_000_000     # 每个shard约5B tokens (~20GB bin文件)
   ratio:
     ultrafineweb-zh: 1.0
 
@@ -24,6 +24,13 @@ output:
 sampling:
   count: 1000                          # 采样1000行估算平均token数
   wait_confirm: true                   # 采样后等待用户确认再转换
+# sampling:
+#   count: 5000              # 总采样数(global/first_n用)
+#   method: per_file         # per_file | global | first_n
+#   per_file_count: 50       # per_file: 每文件采样数(0=自动count/文件数)
+#   text_preview_length: 500 # 每条样本保存的文本字符数
+#   output: "/mnt/data1/logs/convert/sample_ultrafineweb_zh_perfile.json"
+#   wait_confirm: true
 
 runtime:
   docker: verl
@@ -45,6 +52,13 @@ nodes:
   - host: "110.129.0.7"
     user: root
     alias: "gpu-server-06"
+  - host: "110.129.0.5"
+    user: root
+    alias: "gpu-server-05"
+  - host: "110.129.0.12"
+    user: root
+    alias: "gpu-server-07"
+
 
 monitor:
   enabled: true
