@@ -60,6 +60,8 @@ _DOCKER_ENV = (
     "export HOME=/mnt/models && "
     "export HF_HOME=/mnt/models/huggingface_cache && "
     "export HF_DATASETS_CACHE=/mnt/models/huggingface_cache && "
+    "export HF_HUB_OFFLINE=1 && "
+    "export TRANSFORMERS_OFFLINE=1 && "
     "export XDG_CACHE_HOME=/mnt/models/.cache"
 )
 
@@ -429,7 +431,7 @@ _log(f"  Tokenized {len(token_counts)} reservoir samples, avg {avg:.0f} tokens/r
 _t0 = time.time()
 _log(f"Step 3/5: Streaming first __COUNT__ rows from first 2 files...")
 from datasets import load_dataset
-ds = load_dataset("__FORMAT__", data_files=files[:2], split="train", streaming=True)
+ds = load_dataset("json" if "__FORMAT__" == "jsonl" else "__FORMAT__", data_files=files[:2], split="train", streaming=True)
 samples = []
 token_counts = []
 for i, item in enumerate(ds):
@@ -1078,6 +1080,8 @@ def _gen_node_script(cfg, tasks, n_subs, workers):
         f"export HOME=/mnt/models",
         f"export HF_HOME=/mnt/models/huggingface_cache",
         f"export HF_DATASETS_CACHE=/mnt/models/huggingface_cache",
+        f"export HF_HUB_OFFLINE=1",
+        f"export TRANSFORMERS_OFFLINE=1",
         f"export XDG_CACHE_HOME=/mnt/models/.cache",
         f"export TORCH_DEVICE_BACKEND_AUTOLOAD=0",
         f"mkdir -p {cache_dir} {log_dir}",
@@ -1115,6 +1119,8 @@ def _gen_node_script(cfg, tasks, n_subs, workers):
             f"export HOME=/mnt/models && "
             f"export HF_HOME=/mnt/models/huggingface_cache && "
             f"export HF_DATASETS_CACHE=/mnt/models/huggingface_cache && "
+            f"export HF_HUB_OFFLINE=1 && "
+            f"export TRANSFORMERS_OFFLINE=1 && "
             f"export XDG_CACHE_HOME=/mnt/models/.cache && "
             f"export TMPDIR={cache_dir} && "
             f"PYTHONUNBUFFERED=1 python3 -u ./preprocess_data.py "

@@ -1,0 +1,59 @@
+# Ultra-FineWeb-zh 实验数据 — E03_baseline: 不清洗（基线）
+# 保留率: 100%  数据量: 119G  预估tokens: ~30B
+# 输入: /mnt/models/DATA_INIT/experiment/E03_baseline
+# 输出: /mnt/models/DATA_BIN/CPM/experiment/E03_baseline
+# 用法(主机): python run.py configs/exp_E03_baseline.yaml
+# 用法(容器): bash /mnt/models/CODE/data-info/experiment/convert_to_bin_v2.sh E03_baseline
+
+datasets:
+  E03_baseline:
+    input: "/mnt/models/DATA_INIT/experiment/E03_baseline"
+    format: parquet
+    text_field: content
+    handler: GeneralPretrainHandler
+
+mix:
+  target_tokens: 50_000_000_000       # 设高值确保处理全部文件
+  bin_target_tokens: 5_000_000_000     # 每个shard约5B tokens
+  ratio:
+    E03_baseline: 1.0
+
+output:
+  base_dir: "/mnt/models/DATA_BIN/CPM"
+  subdir:
+    E03_baseline: "experiment/E03_baseline"
+
+sampling:
+  count: 500
+  wait_confirm: false                  # 不等待确认，直接转换
+
+runtime:
+  docker: verl
+  mindspeed_dir: "/mnt/models/CODE/MindSpeed-LLM-v2.3.0"
+  tokenizer: "/mnt/models/MODELS/MiniCPM"
+  cache_dir: "/mnt/data1/tmp-convert"
+  log_dir: "/mnt/data1/logs/convert"
+  append_eod: true
+
+parallel:
+  n_subs: auto
+  workers: 1
+  shards_per_node: 1
+
+nodes:
+  - host: "110.129.0.16"
+    user: root
+    alias: "gpu-server-02"
+  - host: "110.129.0.7"
+    user: root
+    alias: "gpu-server-06"
+  - host: "110.129.0.5"
+    user: root
+    alias: "gpu-server-05"
+  - host: "110.129.0.12"
+    user: root
+    alias: "gpu-server-07"
+
+monitor:
+  enabled: true
+  refresh_interval: 3
