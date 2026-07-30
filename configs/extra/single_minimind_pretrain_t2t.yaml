@@ -1,0 +1,69 @@
+# MiniMind Pretrain T2T 中文对话数据
+# 数据: 1个jsonl文件(pretrain_t2t.jsonl), 7.7GB, 中文对话/指令
+# 格式: JSONL, text_field="text", source=minimind
+# 用法: python3 run.py configs/extra/single_minimind_pretrain_t2t.yaml
+
+datasets:
+  minimind-pretrain-t2t:
+    input: "/mnt/models/DATA_INIT/minimind/pretrain"
+    format: jsonl
+    text_field: text
+    handler: GeneralPretrainHandler
+
+mix:
+  target_tokens: 50000000000
+  bin_target_tokens: 10_000_000_000
+  ratio:
+    minimind-pretrain-t2t: 1.0
+
+output:
+  base_dir: "/mnt/models/DATA_BIN/GEN"
+  subdir:
+    minimind-pretrain-t2t: "minimind-pretrain-t2t"
+
+sampling:
+  count: 100
+  wait_confirm: true
+
+runtime:
+  docker: verl
+  mindspeed_dir: "/mnt/models/CODE/MindSpeed-LLM-v2.3.0"
+  tokenizer: "/mnt/models/TOKENIZER_GEN/tokenizer_sp_v3_64k"
+  cache_dir: "/mnt/data1/tmp-convert-minimind-pretrain-t2t"
+  log_dir: "/mnt/data1/logs/convert-minimind-pretrain-t2t"
+  append_eod: true
+
+parallel:
+  n_subs: auto
+  workers: 1
+  shards_per_node: 1
+
+nodes:
+  - host: "110.129.0.5"
+    user: root
+    alias: "gpu-server-05"
+  # - host: "110.129.0.7"
+  #   user: root
+  #   alias: "gpu-server-06"
+  # - host: "110.129.0.12"
+  #   user: root
+  #   alias: "gpu-server-07"
+  # - host: "110.129.0.14"
+  #   user: root
+  #   alias: "gpu-server-08"
+  # - host: "110.129.0.16"
+  #   user: root
+  #   alias: "gpu-server-02"
+  # - host: "110.129.0.18"
+  #   user: root
+  #   alias: "gpu-server-03"
+  # - host: "110.129.0.20"
+  #   user: root
+  #   alias: "gpu-server-00"
+  # - host: "110.129.0.22"
+  #   user: root
+  #   alias: "gpu-server-01"
+
+monitor:
+  enabled: true
+  refresh_interval: 3

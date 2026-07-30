@@ -5,7 +5,7 @@
 
 datasets:
   ultrafineweb-zh:
-    input: "/mnt/models/DATA_INIT/Ultra-FineWeb/data/ultrafineweb_zh"
+    input: "/mnt/models/DATA_INIT/Ultra-FineWeb/data/ultrafineweb_zh-T0"
     format: parquet
     text_field: content                # parquet中的文本字段名(非text)
     handler: GeneralPretrainHandler
@@ -17,7 +17,7 @@ mix:
     ultrafineweb-zh: 1.0
 
 output:
-  base_dir: "/mnt/models/DATA_BIN/CPM"
+  base_dir: "/mnt/models/DATA_BIN/GEN"
   subdir:
     ultrafineweb-zh: "ultrafineweb-zh"
 
@@ -35,7 +35,7 @@ sampling:
 runtime:
   docker: verl
   mindspeed_dir: "/mnt/models/CODE/MindSpeed-LLM-v2.3.0"
-  tokenizer: "/mnt/models/MODELS/MiniCPM"
+  tokenizer: "/mnt/models/TOKENIZER_GEN/tokenizer_sp_v3_64k"
   cache_dir: "/mnt/data1/tmp-convert"
   log_dir: "/mnt/data1/logs/convert"
   append_eod: true

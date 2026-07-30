@@ -5,32 +5,30 @@
 
 datasets:
   ultrafineweb-en:
-    input: "/mnt/models/DATA_INIT/Ultra-FineWeb/data/ultrafineweb_en"
+    input: "/mnt/models/DATA_INIT/Ultra-FineWeb/data/ultrafineweb_en-T0"
     format: parquet
     text_field: content
     handler: GeneralPretrainHandler
 
 mix:
-  target_tokens: 1_000_000_000_000       # 1000B — 设高值确保选中全部2033个文件
+  target_tokens: 1000_000_000_000       # 1000B — 设高值确保选中全部2033个文件
   bin_target_tokens: 10_000_000_000       # 每个shard约10B tokens (~40GB bin文件)
   ratio:
     ultrafineweb-en: 1.0
 
 output:
-  base_dir: "/mnt/models/DATA_BIN/CPM"
+  base_dir: "/mnt/models/DATA_BIN/GEN"
   subdir:
-    ultrafineweb-en: "ultrafineweb-en"
+    ultrafineweb-en: "ultrafineweb-en-T0"
 
 sampling:
-  count: 10
-  method: per_file
-  per_file_count: 100                       # 自动: 1000/2033 ≈ 1行/文件
-  wait_confirm: true
+  count: 100                          # 采样1000行估算平均token数
+  wait_confirm: true                   # 采样后等待用户确认再转换
 
 runtime:
   docker: verl
   mindspeed_dir: "/mnt/models/CODE/MindSpeed-LLM-v2.3.0"
-  tokenizer: "/mnt/models/MODELS/MiniCPM"
+  tokenizer: "/mnt/models/TOKENIZER_GEN/tokenizer_sp_v3_64k"
   cache_dir: "/mnt/data1/tmp-convert"
   log_dir: "/mnt/data1/logs/convert"
   append_eod: true

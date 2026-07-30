@@ -1185,6 +1185,15 @@ def verify_and_summarize(cfg):
         ds_bytes = sum(os.path.getsize(b) for b in bins)
         ds_tokens = ds_bytes // 4
         
+        # Ensure dataset entry exists in manifest (may be missing if manifest
+        # was written by a previous run of a different config sharing the same
+        # output base_dir, or if _write_configs didn't run / was overwritten)
+        if ds_name not in manifest.get("datasets", {}):
+            manifest.setdefault("datasets", {})[ds_name] = {
+                "output_dir": out_dir,
+                "shard_count": len(bins),
+            }
+        
         manifest["datasets"][ds_name]["actual_tokens_B"] = round(ds_tokens / 1e9, 2)
         manifest["datasets"][ds_name]["actual_size_GB"] = round(ds_bytes / (1024**3), 1)
         manifest["datasets"][ds_name]["shard_count"] = len(bins)

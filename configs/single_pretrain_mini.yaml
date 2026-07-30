@@ -23,13 +23,13 @@ output:
     pretrain_mini: "pretrain_mini"
 
 sampling:
-  count: 100
+  count: 0
   wait_confirm: true
 
 runtime:
   docker: verl
   mindspeed_dir: "/mnt/models/CODE/MindSpeed-LLM-v2.3.0"
-  tokenizer: "/mnt/models/MODELS/MiniCPM"
+  tokenizer: "/mnt/models/TOKENIZER_GEN/tokenizer_sp_200k"
   cache_dir: "/mnt/data1/tmp-convert"
   log_dir: "/mnt/data1/logs/convert"
   append_eod: true
