@@ -1,0 +1,69 @@
+# Cosmopedia OpenStax 教程合成数据
+# 数据: 2个parquet文件, 0.5GB, OpenStax风格教程
+# 格式: PARQUET, text_field="text", source=openstax_original
+# 用法: python3 run.py configs/extra/single_cosmopedia_openstax.yaml
+
+datasets:
+  cosmopedia-khanacademy:
+    input: "/mnt/models/DATA_INIT/cosmopedia/khanacademy"
+    format: parquet
+    text_field: text
+    handler: GeneralPretrainHandler
+
+mix:
+  target_tokens: 10000000000
+  bin_target_tokens: 10_000_000_000
+  ratio:
+    cosmopedia-khanacademy: 1.0
+
+output:
+  base_dir: "/mnt/nfs_05_data/DATA_PROCESSED/bin"
+  subdir:
+    cosmopedia-khanacademy: "cosmopedia-khanacademy"
+
+sampling:
+  count: 100
+  wait_confirm: true
+
+runtime:
+  docker: verl
+  mindspeed_dir: "/mnt/models/CODE/MindSpeed-LLM-v2.3.0"
+  tokenizer: "/mnt/models/TOKENIZER_GEN/tokenizer_v3_64k_t1"
+  cache_dir: "/mnt/data1/tmp-convert-cosmopedia-khanacademy"
+  log_dir: "/mnt/data1/logs/convert-cosmopedia-khanacademy"
+  append_eod: true
+
+parallel:
+  n_subs: auto
+  workers: 1
+  shards_per_node: 1
+
+nodes:
+  # - host: "110.129.0.5"
+  #   user: root
+  #   alias: "gpu-server-05"
+  # - host: "110.129.0.7"
+  #   user: root
+  #   alias: "gpu-server-06"
+  # - host: "110.129.0.12"
+  #   user: root
+  #   alias: "gpu-server-07"
+  # - host: "110.129.0.14"
+  #   user: root
+    # alias: "gpu-server-08"
+  - host: "110.129.0.16"
+    user: root
+    alias: "gpu-server-02"
+  # - host: "110.129.0.18"
+  #   user: root
+  #   alias: "gpu-server-03"
+  # - host: "110.129.0.20"
+  #   user: root
+  #   alias: "gpu-server-00"
+  # - host: "110.129.0.22"
+  #   user: root
+  #   alias: "gpu-server-01"
+
+monitor:
+  enabled: true
+  refresh_interval: 3

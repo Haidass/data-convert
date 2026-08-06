@@ -1,0 +1,73 @@
+# Ultra-FineWeb 中文数据集 — 全量转换
+# 数据: 256个parquet文件, 303GB, 1.31亿行
+# Schema: content(string), score(string), source(string)
+# 用法: python3 run.py configs/single_ultrafineweb_en_l3.yaml
+
+datasets:
+  ultrafineweb-en-l3:
+    input: "/mnt/models/DATA_INIT/Ultra-FineWeb-L3/data/ultrafineweb_en_l3"
+    format: parquet
+    text_field: content                # parquet中的文本字段名(非text)
+    handler: GeneralPretrainHandler
+    subdirs:
+      - multi_style
+
+mix:
+  target_tokens: 400_000_000_000       # 200B — 设高值确保选中全部256个文件
+  bin_target_tokens: 10_000_000_000     # 每个shard约5B tokens (~20GB bin文件)
+  ratio:
+    ultrafineweb-en-l3: 1.0
+
+output:
+  base_dir: "/mnt/nfs_14_data/DATA_PROCESSED/bin"
+  subdir:
+    ultrafineweb-en-l3: "ultrafineweb-en-l3"
+
+sampling:
+  count: 100                          # 采样1000行估算平均token数
+  wait_confirm: true                   # 采样后等待用户确认再转换
+
+runtime:
+  docker: verl
+  mindspeed_dir: "/mnt/models/CODE/MindSpeed-LLM-v2.3.0"
+  tokenizer: "/mnt/models/TOKENIZER_GEN/tokenizer_v3_64k_t1"
+  cache_dir: "/mnt/data1/tmp-convert"
+  log_dir: "/mnt/data1/logs/convert"
+  append_eod: true
+
+parallel:
+  n_subs: auto                         # auto = min(128, cpu/2) = 128
+  workers: 1                           # 高n-subs时workers必须为1
+  shards_per_node: 1
+
+nodes:
+nodes:
+  - host: "110.129.0.5"
+    user: root
+    alias: "gpu-server-05"
+  - host: "110.129.0.7"
+    user: root
+    alias: "gpu-server-06"
+  - host: "110.129.0.12"
+    user: root
+    alias: "gpu-server-07"
+  # - host: "110.129.0.14"
+  #   user: root
+  #   alias: "gpu-server-08"
+  # - host: "110.129.0.16"
+  #   user: root
+  #   alias: "gpu-server-02"
+  # - host: "110.129.0.18"
+  #   user: root
+  #   alias: "gpu-server-03"
+  # - host: "110.129.0.20"
+  #   user: root
+  #   alias: "gpu-server-00"
+  # - host: "110.129.0.22"
+  #   user: root
+  #   alias: "gpu-server-01"
+
+
+monitor:
+  enabled: true
+  refresh_interval: 3

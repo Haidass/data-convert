@@ -1,0 +1,68 @@
+# Ultra-FineWeb 英文数据集 — 全量转换
+# 数据: 2033个parquet文件, 2.5TB
+# Schema: content(string), score(string), source(string)
+# 用法: python run.py configs/single_ultrafineweb_en.yaml
+
+datasets:
+  benchmark_train:
+    input: "/mnt/models/DATA_INIT/benchmarks_data/train"
+    format: jsonl
+    text_field: text
+    handler: GeneralPretrainHandler
+
+mix:
+  target_tokens: 1000_000_000_000       # 1000B — 设高值确保选中全部2033个文件
+  bin_target_tokens: 10_000_000_000       # 每个shard约10B tokens (~40GB bin文件)
+  ratio:
+    benchmark_train: 1.0
+
+output:
+  base_dir: "/mnt/models/DATA_BIN/GEN"
+  subdir:
+    benchmark_train: "benchmark_train"
+
+sampling:
+  count: 100                          # 采样1000行估算平均token数
+  wait_confirm: true                   # 采样后等待用户确认再转换
+
+runtime:
+  docker: verl
+  mindspeed_dir: "/mnt/models/CODE/MindSpeed-LLM-v2.3.0"
+  tokenizer: "/mnt/models/TOKENIZER_GEN/tokenizer_sp_v3_64k"
+  cache_dir: "/mnt/data1/tmp-convert"
+  log_dir: "/mnt/data1/logs/convert"
+  append_eod: true
+
+parallel:
+  n_subs: auto                            # auto = min(128, cpu/2)
+  workers: 1
+
+nodes:
+  # - host: "110.129.0.5"
+  #   user: root
+  #   alias: "gpu-server-05"
+  # - host: "110.129.0.7"
+  #   user: root
+  #   alias: "gpu-server-06"
+  # - host: "110.129.0.12"
+  #   user: root
+  #   alias: "gpu-server-07"
+  # - host: "110.129.0.14"
+  #   user: root
+  #   alias: "gpu-server-08"
+  - host: "110.129.0.16"
+    user: root
+    alias: "gpu-server-02"
+  # - host: "110.129.0.18"
+  #   user: root
+  #   alias: "gpu-server-03"
+  # - host: "110.129.0.20"
+  #   user: root
+  #   alias: "gpu-server-00"
+  # - host: "110.129.0.22"
+  #   user: root
+  #   alias: "gpu-server-01"
+
+monitor:
+  enabled: true
+  refresh_interval: 3

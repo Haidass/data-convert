@@ -9,6 +9,7 @@ cd /mnt/models/CODE/data-convert
 python run.py configs/mix_fineweb_cci4.yaml
 ```
 
+
 就这一行。框架会自动：采样 -> 等你确认 -> 分shard -> 在两节点Docker容器里并行转换 -> 生成清单。
 
 其他模式：

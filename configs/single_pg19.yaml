@@ -1,0 +1,57 @@
+# PG19 全量转换
+# 数据: 28752本书, 每行JSONL {"text": "书名\n正文..."}, 10.97GB, ~2.87B tokens(估)
+# book_title + "\n" + text 已拼接, 来自 pg19_concatenated.jsonl
+# 用法: python run.py configs/single_pg19.yaml
+
+datasets:
+  pg19:
+    input: "/mnt/models/DATA_INIT/pg19_concatenated"
+    format: jsonl
+    text_field: text
+    handler: GeneralPretrainHandler
+
+mix:
+  target_tokens: 5_000_000_000       # 高于估算的2.87B, 确保全量转换
+  bin_target_tokens: 3_000_000_000    # ~2.87B → 1个shard
+  ratio:
+    pg19: 1.0
+
+output:
+  base_dir: "/mnt/models/DATA_BIN/GEN"
+  subdir:
+    pg19: "pg19-bin"
+
+sampling:
+  count: 100
+  method: per_file
+  per_file_count: 50
+  text_preview_length: 500
+  wait_confirm: true
+
+runtime:
+  docker: verl
+  mindspeed_dir: "/mnt/models/CODE/MindSpeed-LLM-v2.3.0"
+  tokenizer: "/mnt/models/TOKENIZER_GEN/tokenizer_sp_v3_64k"
+  cache_dir: "/mnt/data1/tmp-convert"
+  log_dir: "/mnt/data1/logs/convert"
+  append_eod: true
+
+parallel:
+  n_subs: auto
+  workers: 1
+  shards_per_node: 1
+
+nodes:
+  - host: "110.129.0.16"
+    user: root
+    alias: "gpu-server-03"
+  # - host: "110.129.0.16"
+  #   user: root
+  #   alias: "gpu-server-02"
+  # - host: "110.129.0.22"
+  #   user: root
+  #   alias: "gpu-server-01"
+
+monitor:
+  enabled: true
+  refresh_interval: 3

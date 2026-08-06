@@ -1,0 +1,69 @@
+# CCI4 中文CC 一般质量 loss2_T0 子集
+# 数据: 21个jsonl文件, 31GB, 中文一般质量(loss2)
+# 格式: JSONL, text_field="text", source=ChineseWebText2.0/HPLT2.0
+# 用法: python3 run.py configs/extra/single_zh_cc_high_loss2_T0.yaml
+
+datasets:
+  zh-cc-high-loss2-T0:
+    input: "/mnt/models/DATA_INIT/CCI4_zh_cc/zh_cc-high-loss2_T0"
+    format: jsonl
+    text_field: text
+    handler: GeneralPretrainHandler
+
+mix:
+  target_tokens: 100000000000
+  bin_target_tokens: 5000000000
+  ratio:
+    zh-cc-high-loss2-T0: 1.0
+
+output:
+  base_dir: "/mnt/nfs_05_data/DATA_PROCESSED/bin"
+  subdir:
+    zh-cc-high-loss2-T0: "zh-cc-high-loss2-T0"
+
+sampling:
+  count: 100
+  wait_confirm: true
+
+runtime:
+  docker: verl
+  mindspeed_dir: "/mnt/models/CODE/MindSpeed-LLM-v2.3.0"
+  tokenizer: "/mnt/models/TOKENIZER_GEN/tokenizer_v3_64k_t1"
+  cache_dir: "/mnt/data1/tmp-convert-zh-cc-high-loss2-T0"
+  log_dir: "/mnt/data1/logs/convert-zh-cc-high-loss2-T0"
+  append_eod: true
+
+parallel:
+  n_subs: auto
+  workers: 1
+  shards_per_node: 1
+
+nodes:
+  # - host: "110.129.0.5"
+  #   user: root
+  #   alias: "gpu-server-05"
+  # - host: "110.129.0.7"
+  #   user: root
+  #   alias: "gpu-server-06"
+  # - host: "110.129.0.12"
+  #   user: root
+  #   alias: "gpu-server-07"
+  # - host: "110.129.0.14"
+  #   user: root
+  #   alias: "gpu-server-08"
+  - host: "110.129.0.16"
+    user: root
+    alias: "gpu-server-02"
+  - host: "110.129.0.18"
+    user: root
+    alias: "gpu-server-03"
+  - host: "110.129.0.20"
+    user: root
+    alias: "gpu-server-00"
+  - host: "110.129.0.22"
+    user: root
+    alias: "gpu-server-01"
+
+monitor:
+  enabled: true
+  refresh_interval: 3

@@ -1,0 +1,50 @@
+# 中文改写数据 v1 — CCI4 zh_cc-high-loss2 经polish_v2模板改写
+# 数据: 597个jsonl文件(shard_0000~0596), 3.75GB, ~220万行
+# 格式: JSONL, text_field="text"
+# Schema: text(改写后文本), source_ref/source(原始来源), processing(合成元数据)
+# 用法: python3 run.py configs/extra/single_rewritten_v1_20260706.yaml
+
+datasets:
+  rewritten-v1-20260706:
+    input: "/mnt/models/DATA_SYNTHESIZED/rewritten/v1_20260706"
+    format: jsonl
+    text_field: text
+    handler: GeneralPretrainHandler
+
+mix:
+  target_tokens: 10000000000
+  bin_target_tokens: 1000000000
+  ratio:
+    rewritten-v1-20260706: 1.0
+
+output:
+  base_dir: "/mnt/nfs_14_data/DATA_PROCESSED/bin"
+  subdir:
+    rewritten-v1-20260706: "rewritten-v1-20260706"
+
+sampling:
+  count: 100
+  wait_confirm: true
+
+runtime:
+  docker: verl
+  mindspeed_dir: "/mnt/models/CODE/MindSpeed-LLM-v2.3.0"
+  tokenizer: "/mnt/models/TOKENIZER_GEN/tokenizer_v3_64k_t1"
+  cache_dir: "/mnt/data1/tmp-convert-rewritten-v1-20260706"
+  log_dir: "/mnt/data1/logs/convert-rewritten-v1-20260706"
+  append_eod: true
+
+parallel:
+  n_subs: auto
+  workers: 1
+  shards_per_node: 1
+
+nodes:
+  - host: "110.129.0.7"
+    user: root
+    alias: "gpu-server-02"
+
+
+monitor:
+  enabled: true
+  refresh_interval: 3

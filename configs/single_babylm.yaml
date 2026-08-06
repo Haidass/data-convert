@@ -1,0 +1,59 @@
+# BabyLM (Cambridge CLIMB) clean/100M → bin/idx 转换配置
+# 已排除 qed/wikipedia/simple_wikipedia (已有同类数据)
+# 7个数据源: aochildes, bnc_spoken, cbt, children_stories, gutenberg, open_subtitles, switchboard
+# 用法: python run.py configs/single_babylm.yaml
+
+# ==================== 数据集定义 ====================
+datasets:
+  babylm:
+    input: "/mnt/models/DATA_INIT/cambridge-climb/clean/100M_jsonl"
+    format: jsonl
+    text_field: text
+    handler: GeneralPretrainHandler
+
+# ==================== 混合方案 ====================
+mix:
+  target_tokens: 10_000_000_000       # 总目标 ~77M tokens
+  bin_target_tokens: 10_000_000_000   # 每个bin约40M tokens (~160MB), 分2个shard
+  ratio:
+    babylm: 1.0
+
+# ==================== 输出 ====================
+output:
+  base_dir: "/mnt/models/DATA_BIN/GEN"
+  subdir:
+    babylm: "babylm-100M"
+
+# ==================== 采样预览 ====================
+sampling:
+  count: 100
+  wait_confirm: false
+  method: first_n
+  per_file_count: 0
+  text_preview_length: 500
+  output: ""
+
+# ==================== 运行时 ====================
+runtime:
+  docker: verl
+  mindspeed_dir: "/mnt/models/CODE/MindSpeed-LLM-v2.3.0"
+  tokenizer: "/mnt/models/TOKENIZER_GEN/tokenizer_sp_v3_64k"
+  cache_dir: "/mnt/data1/tmp-convert"
+  log_dir: "/mnt/data1/logs/convert"
+  append_eod: true
+
+
+# ==================== 并行 ====================
+parallel:
+  n_subs: auto
+  workers: 1
+
+# ==================== 节点 ====================
+nodes:
+  - host: "110.129.0.16"
+    user: root
+    alias: "gpu-server-02"
+
+# ==================== 监控 ====================
+monitor:
+  enabled: true

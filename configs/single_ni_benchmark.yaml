@@ -1,0 +1,47 @@
+# Natural Instructions + BLiMP benchmark text — 转换为 Megatron bin/idx
+# 数据: 99763条, ~14.4M tokens
+# 来源: PIQA/HellaSwag/ARC-Easy/ARC-Hard/Wiki/BLiMP good sentences
+# 用法: python run.py configs/single_ni_benchmark.yaml
+
+datasets:
+  ni_benchmark:
+    input: "/mnt/models/DATA_INIT/ni_benchmark"
+    format: jsonl
+    text_field: text
+    handler: GeneralPretrainHandler
+
+mix:
+  target_tokens: 1000_000_000_000
+  bin_target_tokens: 500_000_000
+  ratio:
+    ni_benchmark: 1.0
+
+output:
+  base_dir: "/mnt/models/DATA_BIN/GEN"
+  subdir:
+    ni_benchmark: "ni_benchmark"
+
+sampling:
+  count: 100
+  wait_confirm: false
+
+runtime:
+  docker: verl
+  mindspeed_dir: "/mnt/models/CODE/MindSpeed-LLM-v2.3.0"
+  tokenizer: "/mnt/models/TOKENIZER_GEN/tokenizer_sp_v3_64k"
+  cache_dir: "/mnt/data1/tmp-convert"
+  log_dir: "/mnt/data1/logs/convert"
+  append_eod: true
+
+parallel:
+  n_subs: auto
+  workers: 1
+
+nodes:
+  - host: "110.129.0.16"
+    user: root
+    alias: "gpu-server-02"
+
+monitor:
+  enabled: true
+  refresh_interval: 3

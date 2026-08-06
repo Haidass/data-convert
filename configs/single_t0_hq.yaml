@@ -1,0 +1,37 @@
+datasets:
+  t0_hq:
+    input: "/mnt/models/DATA_INIT/ultrafineweb-en-T0-hq"
+    format: parquet
+    text_field: content
+    handler: GeneralPretrainHandler
+
+mix:
+  target_tokens: 1000000000000
+  bin_target_tokens: 10000000000
+  ratio:
+    t0_hq: 1.0
+
+output:
+  base_dir: "/mnt/models/DATA_BIN/GEN"
+  subdir:
+    t0_hq: "ultrafineweb-en-T0-hq"
+
+sampling:
+  count: 100
+  wait_confirm: false
+
+runtime:
+  docker: verl
+  mindspeed_dir: "/mnt/models/CODE/MindSpeed-LLM-v2.3.0"
+  tokenizer: "/mnt/models/TOKENIZER_GEN/tokenizer_sp_v3_64k"
+  cache_dir: "/mnt/data1/tmp-convert"
+  log_dir: "/mnt/data1/logs/convert"
+  append_eod: true
+
+nodes:
+  - host: "110.129.0.16"
+    user: root
+    alias: "gpu-server-02"
+  - host: "110.129.0.18"
+    user: root
+    alias: "gpu-server-03"

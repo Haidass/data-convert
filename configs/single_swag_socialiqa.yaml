@@ -1,0 +1,70 @@
+# SWAG + SocialIQA 常识推理数据 — 转换为 Megatron bin/idx
+# 数据来源:
+#   SWAG: allenai/swag regular split (train 73546 + val 20006 = 93552条, ~2.8M tokens)
+#         HellaSwag前身, context+正确续句, 直接匹配HellaSwag eval格式
+#   SocialIQA: allenai/social_i_qa (train 33468 + dev 1896 = 35364条, ~1.1M tokens)
+#         社交常识QA, 针对HellaSwag弱项"Relationships"类别
+#
+# 合计: ~128916条, ~4.0M tokens
+# 在20B退火中占比0.02%即足够(无需重复)
+#
+# 用法: python run.py configs/single_swag_socialiqa.yaml --skip-sample
+
+# ==================== 数据集定义 ====================
+datasets:
+  swag:
+    input: "/mnt/models/DATA_INIT/swag"
+    format: jsonl
+    text_field: text
+    handler: GeneralPretrainHandler
+
+  socialiqa:
+    input: "/mnt/models/DATA_INIT/social_i_qa"
+    format: jsonl
+    text_field: text
+    handler: GeneralPretrainHandler
+
+# ==================== 混合方案 ====================
+mix:
+  target_tokens: 1000_000_000_000     # 高值=选取全部数据
+  bin_target_tokens: 500_000_000      # 每个bin目标500M tokens (实际仅~4M, 全部使用)
+  ratio:
+    swag: 1.0
+    socialiqa: 1.0
+
+# ==================== 输出 ====================
+output:
+  base_dir: "/mnt/models/DATA_BIN/GEN"
+  subdir:
+    swag: "swag"
+    socialiqa: "socialiqa"
+
+# ==================== 采样预览 ====================
+sampling:
+  count: 100
+  wait_confirm: false
+
+# ==================== 运行环境 ====================
+runtime:
+  docker: verl
+  mindspeed_dir: "/mnt/models/CODE/MindSpeed-LLM-v2.3.0"
+  tokenizer: "/mnt/models/TOKENIZER_GEN/tokenizer_sp_v3_64k"
+  cache_dir: "/mnt/data1/tmp-convert"
+  log_dir: "/mnt/data1/logs/convert"
+  append_eod: true
+
+# ==================== 并行参数 ====================
+parallel:
+  n_subs: auto
+  workers: 1
+
+# ==================== 节点 ====================
+nodes:
+  - host: "110.129.0.16"
+    user: root
+    alias: "gpu-server-02"
+
+# ==================== 监控 ====================
+monitor:
+  enabled: true
+  refresh_interval: 3

@@ -116,7 +116,7 @@ def check_node_prerequisites(node, rt, out_base):
     user = node["user"]
     container = rt["docker"]
     cache_dir = rt["cache_dir"]
-    is_local = (host == "localhost" or host == _local_ip())
+    is_local = (host == "localhost" or host in _local_ips())
 
     def _ssh_cmd(cmd_str):
         """在节点上执行shell命令(本地或SSH)。返回 (returncode, stdout)。"""
@@ -501,7 +501,7 @@ result = {
     "dataset": "__DS_NAME__",
     "files": len(files),
     "total_size_GB": round(sum(os.path.getsize(f) for f in files)/(1024**3), 1),
-    "est_total_tokens_B": round(total_tokens/1e9, 2),
+    "est_total_tokens_B": round(total_tokens/1e9, 6),
     "sample_count": len(samples),
     "avg_tokens_per_row": round(avg, 1),
     "median_tokens": int(statistics.median(token_counts)) if token_counts else 0,
@@ -739,7 +739,7 @@ def _create_symlinks(cfg, shard_info):
         with open(script_path, "w") as f:
             f.write(script)
         
-        if host == "localhost" or host == _local_ip():
+        if host == "localhost" or host in _local_ips():
             subprocess.run(["docker", "cp", script_path, f"{rt['docker']}:/tmp/prep_shards.py"])
             r = docker_exec(rt["docker"], "python3 /tmp/prep_shards.py", workdir=rt["mindspeed_dir"])
         else:
@@ -752,13 +752,18 @@ def _create_symlinks(cfg, shard_info):
         
         print(r.stdout.strip() if r.stdout else f"  {node['alias']}: shard_links created")
 
-def _local_ip():
-    """获取本机IP。"""
+def _local_ips():
+    """获取本机所有IP。"""
     try:
         r = subprocess.run(["hostname", "-I"], capture_output=True, text=True)
-        return r.stdout.strip().split()[0]
+        return r.stdout.strip().split()
     except:
-        return ""
+        return []
+
+def _local_ip():
+    """获取本机第一个IP（向后兼容）。"""
+    ips = _local_ips()
+    return ips[0] if ips else ""
 
 def _write_configs(cfg, shard_info, sample_results):
     """写mix_config.json和manifest。"""
@@ -828,7 +833,7 @@ def _get_disk_avail(path, host="localhost", user="root"):
         check_path = parent
 
     for cp in fallback_paths:
-        if host == "localhost" or host == _local_ip():
+        if host == "localhost" or host in _local_ips():
             r = subprocess.run(["df", "-h", cp], capture_output=True, text=True, timeout=10)
         else:
             r = subprocess.run(["ssh", "-o", "ConnectTimeout=5", f"{user}@{host}", f"df -h {cp}"],
@@ -992,7 +997,7 @@ def launch_conversion(cfg, shard_info):
         
         print(f"启动 {node['alias']} ({host}): {len(tasks)}个shard...")
         
-        if host == "localhost" or host == _local_ip():
+        if host == "localhost" or host in _local_ips():
             p = subprocess.Popen(
                 ["bash", script_path],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True

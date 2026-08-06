@@ -1,0 +1,40 @@
+datasets:
+  finepdfs_edu:
+    input: "/mnt/nfs_05_data/DATA/finepdfs_edu_50BT-dclm_30BT-fineweb_edu_20BT/finepdfs_edu_100BT"
+    format: parquet
+    text_field: text
+    handler: GeneralPretrainHandler
+
+mix:
+  target_tokens: 10000000000
+  bin_target_tokens: 10000000000
+  ratio:
+    finepdfs_edu: 1.0
+
+output:
+  base_dir: "/mnt/models/DATA_BIN/GEN"
+  subdir:
+    finepdfs_edu: "finepdfs-edu"
+
+sampling:
+  count: 500
+  method: first_n
+  wait_confirm: false
+
+runtime:
+  docker: verl
+  mindspeed_dir: "/mnt/models/CODE/MindSpeed-LLM-v2.3.0"
+  tokenizer: "/mnt/models/TOKENIZER_GEN/tokenizer_sp_v3_64k"
+  cache_dir: "/mnt/data1/tmp-convert"
+  log_dir: "/mnt/data1/logs/convert"
+  append_eod: true
+
+parallel:
+  n_subs: 128
+  workers: 1
+  shards_per_node: 1
+
+nodes:
+  - host: "110.129.0.16"
+    user: root
+    alias: "gpu-server-02"
