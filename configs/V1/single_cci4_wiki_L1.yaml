@@ -17,7 +17,7 @@ mix:
     cci4-wiki-L1: 1.0
 
 output:
-  base_dir: "/mnt/nfs_05_data/DATA_PROCESSED/bin"
+  base_dir: "/mnt/data1/DATA_PROCESSED/bin"
   subdir:
     cci4-wiki-L1: "cci4-wiki-L1"
 
@@ -57,9 +57,9 @@ nodes:
   # - host: "110.129.0.18"
   #   user: root
   #   alias: "gpu-server-03"
-  - host: "110.129.0.20"
-    user: root
-    alias: "gpu-server-00"
+  # - host: "110.129.0.20"
+  #   user: root
+  #   alias: "gpu-server-00"
   - host: "110.129.0.22"
     user: root
     alias: "gpu-server-01"

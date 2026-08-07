@@ -17,7 +17,7 @@ mix:
     cosmopedia-wikihow-L1: 1.0
 
 output:
-  base_dir: "/mnt/nfs_05_data/DATA_PROCESSED/bin"
+  base_dir: "/mnt/data1/DATA_PROCESSED/bin"
   subdir:
     cosmopedia-wikihow-L1: "cosmopedia-wikihow-L1"
 
@@ -45,15 +45,15 @@ nodes:
   # - host: "110.129.0.7"
   #   user: root
   #   alias: "gpu-server-06"
-  # - host: "110.129.0.12"
-  #   user: root
-  #   alias: "gpu-server-07"
+  - host: "110.129.0.12"
+    user: root
+    alias: "gpu-server-07"
   # - host: "110.129.0.14"
   #   user: root
     # alias: "gpu-server-08"
-  - host: "110.129.0.16"
-    user: root
-    alias: "gpu-server-02"
+  # - host: "110.129.0.16"
+  #   user: root
+  #   alias: "gpu-server-02"
   # - host: "110.129.0.18"
   #   user: root
   #   alias: "gpu-server-03"

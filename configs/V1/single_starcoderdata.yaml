@@ -18,7 +18,7 @@ mix:
     starcoderdata: 1.0
 
 output:
-  base_dir: "/mnt/nfs_05_data/DATA_PROCESSED/bin"
+  base_dir: "/mnt/data1/DATA_PROCESSED/bin"
   subdir:
     starcoderdata: "starcoderdata"
 

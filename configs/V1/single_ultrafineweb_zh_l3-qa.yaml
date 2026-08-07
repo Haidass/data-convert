@@ -19,7 +19,7 @@ mix:
     ultrafineweb-zh-l3-qa: 1.0
 
 output:
-  base_dir: "/mnt/nfs_14_data/DATA_PROCESSED/bin"
+  base_dir: "/mnt/data1/DATA_PROCESSED/bin"
   subdir:
     ultrafineweb-zh-l3-qa: "ultrafineweb-zh-l3-qa"
 

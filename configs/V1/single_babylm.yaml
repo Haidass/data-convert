@@ -20,7 +20,7 @@ mix:
 
 # ==================== 输出 ====================
 output:
-  base_dir: "/mnt/nfs_05_data/DATA_PROCESSED/bin"
+  base_dir: "/mnt/data1/DATA_PROCESSED/bin"
   subdir:
     babylm: "babylm-100M"
 
@@ -50,9 +50,9 @@ parallel:
 
 # ==================== 节点 ====================
 nodes:
-  - host: "110.129.0.18"
+  - host: "110.129.0.14"
     user: root
-    alias: "gpu-server-02"
+    alias: "gpu-server-08"
 
 # ==================== 监控 ====================
 monitor:

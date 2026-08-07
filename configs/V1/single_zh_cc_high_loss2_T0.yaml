@@ -17,7 +17,7 @@ mix:
     zh-cc-high-loss2-T0: 1.0
 
 output:
-  base_dir: "/mnt/nfs_05_data/DATA_PROCESSED/bin"
+  base_dir: "/mnt/data1/DATA_PROCESSED/bin"
   subdir:
     zh-cc-high-loss2-T0: "zh-cc-high-loss2-T0"
 
@@ -51,18 +51,18 @@ nodes:
   # - host: "110.129.0.14"
   #   user: root
   #   alias: "gpu-server-08"
-  - host: "110.129.0.16"
-    user: root
-    alias: "gpu-server-02"
+  # - host: "110.129.0.16"
+  #   user: root
+  #   alias: "gpu-server-02"
   - host: "110.129.0.18"
     user: root
     alias: "gpu-server-03"
-  - host: "110.129.0.20"
-    user: root
-    alias: "gpu-server-00"
-  - host: "110.129.0.22"
-    user: root
-    alias: "gpu-server-01"
+  # - host: "110.129.0.20"
+  #   user: root
+  #   alias: "gpu-server-00"
+  # - host: "110.129.0.22"
+  #   user: root
+  #   alias: "gpu-server-01"
 
 monitor:
   enabled: true

@@ -18,7 +18,7 @@ mix:
     rewritten-v1-ebook-20260711: 1.0
 
 output:
-  base_dir: "/mnt/nfs_14_data/DATA_PROCESSED/bin"
+  base_dir: "/mnt/data1/DATA_PROCESSED/bin"
   subdir:
     rewritten-v1-ebook-20260711: "rewritten-v1-ebook-20260711"
 
@@ -40,9 +40,9 @@ parallel:
   shards_per_node: 1
 
 nodes:
-  - host: "110.129.0.7"
+  - host: "110.129.0.5"
     user: root
-    alias: "gpu-server-02"
+    alias: "gpu-server-05"
 
 monitor:
   enabled: true
